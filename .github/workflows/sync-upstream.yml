@@ -44,3 +44,9 @@ jobs:
             exit 1
           fi
           git push origin feat/native-windows-touch --force-with-lease
+
+  rebuild-after-sync:
+    needs: sync-upstream
+    uses: ./.github/workflows/fork-build.yml
+    permissions:
+      contents: write
