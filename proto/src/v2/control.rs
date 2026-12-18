@@ -480,6 +480,48 @@ pub struct InputEvent {
     pub tilt_y: i16,
 }
 
+pub const MAX_TOUCH_CONTACTS: usize = 10;
+
+/// Contact lifecycle phase in a [`TouchFrame`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum TouchPhase {
+    Down = 0,
+    Move = 1,
+    Up = 2,
+    Cancel = 3,
+}
+
+impl TouchPhase {
+    pub fn from_u8(value: u8) -> Option<Self> {
+        match value {
+            0 => Some(Self::Down),
+            1 => Some(Self::Move),
+            2 => Some(Self::Up),
+            3 => Some(Self::Cancel),
+            _ => None,
+        }
+    }
+}
+
+/// One raw multi-touch contact in a [`TouchFrame`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TouchContact {
+    pub contact_id: u32,
+    pub phase: TouchPhase,
+    pub x: f32,
+    pub y: f32,
+    pub radius_x: f32,
+    pub radius_y: f32,
+}
+
+/// Multi-touch frame carrying up to [`MAX_TOUCH_CONTACTS`] simultaneous contacts.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TouchFrame {
+    pub timestamp_us: u64,
+    pub contacts: Vec<TouchContact>,
+}
+
 /// [`Identify`] and [`Identity`] layout version.
 pub const IDENTIFY_VERSION: u8 = 1;
 /// What an [`Identity`] proof signs after the nonce.
@@ -642,6 +684,7 @@ pub enum ControlMessage {
     Pong(Pong),
     StreamConfig(StreamConfig),
     InputEvent(InputEvent),
+    TouchFrame(TouchFrame),
     PointerShape(PointerShapeChunk),
     PointerState(PointerState),
     Identify(Identify),
@@ -662,6 +705,7 @@ impl ControlMessage {
             Self::Pong(_) => PacketType::Pong,
             Self::StreamConfig(_) => PacketType::StreamConfig,
             Self::InputEvent(_) => PacketType::InputEvent,
+            Self::TouchFrame(_) => PacketType::TouchFrame,
             Self::PointerShape(_) => PacketType::PointerShape,
             Self::PointerState(_) => PacketType::PointerState,
             Self::Identify(_) => PacketType::Identify,
@@ -830,6 +874,22 @@ pub fn encode_control(session_id: u32, msg_seq: u32, message: &ControlMessage) -
             if e.input_ver == 2 {
                 body.extend_from_slice(&e.tilt_x.to_le_bytes());
                 body.extend_from_slice(&e.tilt_y.to_le_bytes());
+            }
+        }
+        ControlMessage::TouchFrame(f) => {
+            let count = f.contacts.len().min(MAX_TOUCH_CONTACTS);
+            body.push(1); // version
+            body.push(count as u8);
+            body.extend_from_slice(&[0u8; 2]); // reserved
+            body.extend_from_slice(&f.timestamp_us.to_le_bytes());
+            for c in f.contacts.iter().take(count) {
+                body.extend_from_slice(&c.contact_id.to_le_bytes());
+                body.push(c.phase as u8);
+                body.extend_from_slice(&[0u8; 3]); // reserved
+                body.extend_from_slice(&c.x.to_bits().to_le_bytes());
+                body.extend_from_slice(&c.y.to_bits().to_le_bytes());
+                body.extend_from_slice(&c.radius_x.to_bits().to_le_bytes());
+                body.extend_from_slice(&c.radius_y.to_bits().to_le_bytes());
             }
         }
         ControlMessage::PointerShape(c) => {
@@ -1074,6 +1134,34 @@ pub fn parse_control(datagram: &[u8]) -> Result<(ControlHeader, ControlMessage),
                 client_time_us: r.u64()?,
                 tilt_x: if input_ver == 2 { r.i16()? } else { 0 },
                 tilt_y: if input_ver == 2 { r.i16()? } else { 0 },
+            })
+        }
+        PacketType::TouchFrame => {
+            let _ver = r.u8()?;
+            let count = (r.u8()? as usize).min(MAX_TOUCH_CONTACTS);
+            let _reserved = r.u16()?;
+            let timestamp_us = r.u64()?;
+            let mut contacts = Vec::with_capacity(count);
+            for _ in 0..count {
+                let contact_id = r.u32()?;
+                let phase = TouchPhase::from_u8(r.u8()?).ok_or(WireError::InvalidField)?;
+                let _reserved = r.take(3)?;
+                let x = f32::from_bits(r.u32()?);
+                let y = f32::from_bits(r.u32()?);
+                let radius_x = f32::from_bits(r.u32()?);
+                let radius_y = f32::from_bits(r.u32()?);
+                contacts.push(TouchContact {
+                    contact_id,
+                    phase,
+                    x,
+                    y,
+                    radius_x,
+                    radius_y,
+                });
+            }
+            ControlMessage::TouchFrame(TouchFrame {
+                timestamp_us,
+                contacts,
             })
         }
         PacketType::PointerShape => {
@@ -1970,5 +2058,35 @@ mod tests {
         );
         // Without the bit, as from 0.3.4, nothing is added.
         assert_eq!(standby_hello2(0, "").len(), CONTROL_HEADER_SIZE + 22);
+    }
+
+    #[test]
+    fn touch_frame_round_trip() {
+        let frame = TouchFrame {
+            timestamp_us: 987_654_321,
+            contacts: vec![
+                TouchContact {
+                    contact_id: 1,
+                    phase: TouchPhase::Down,
+                    x: 0.25,
+                    y: 0.75,
+                    radius_x: 12.5,
+                    radius_y: 14.0,
+                },
+                TouchContact {
+                    contact_id: 2,
+                    phase: TouchPhase::Move,
+                    x: 0.5,
+                    y: 0.5,
+                    radius_x: 10.0,
+                    radius_y: 10.0,
+                },
+            ],
+        };
+        let encoded = encode_control(77, 12, &ControlMessage::TouchFrame(frame.clone()));
+        let (header, decoded) = parse_control(&encoded).expect("TouchFrame must decode");
+        assert_eq!(header.session_id, 77);
+        assert_eq!(header.seq, 12);
+        assert_eq!(decoded, ControlMessage::TouchFrame(frame));
     }
 }

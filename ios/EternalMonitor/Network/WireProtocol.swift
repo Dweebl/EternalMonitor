@@ -32,6 +32,7 @@ enum Wire {
         case pointerShape = 0x1C
         case pointerState = 0x1D
         case inputEvent = 0x20
+        case touchFrame = 0x21
         case identify = 0x1A
         case identity = 0x1B
         case error = 0x7F
@@ -551,6 +552,27 @@ struct WireInputEvent: Equatable {
     var tiltY: Int16 = 0
 }
 
+enum WireTouchPhase: UInt8, Equatable {
+    case down = 0
+    case move = 1
+    case up = 2
+    case cancel = 3
+}
+
+struct WireTouchContact: Equatable {
+    var contactId: UInt32
+    var phase: WireTouchPhase
+    var x: Float
+    var y: Float
+    var radiusX: Float
+    var radiusY: Float
+}
+
+struct WireTouchFrame: Equatable {
+    var timestampUs: UInt64
+    var contacts: [WireTouchContact]
+}
+
 enum ControlMessage: Equatable {
     case hello2(Hello2)
     case helloAck(HelloAck)
@@ -563,6 +585,7 @@ enum ControlMessage: Equatable {
     case pong(WirePong)
     case streamConfig(StreamConfig)
     case inputEvent(WireInputEvent)
+    case touchFrame(WireTouchFrame)
     case pointerShape(PointerShapeChunk)
     case pointerState(PointerState)
     case identify(WireIdentify)
@@ -581,6 +604,7 @@ enum ControlMessage: Equatable {
         case .pong: return .pong
         case .streamConfig: return .streamConfig
         case .inputEvent: return .inputEvent
+        case .touchFrame: return .touchFrame
         case .pointerShape: return .pointerShape
         case .pointerState: return .pointerState
         case .identify: return .identify
@@ -708,6 +732,21 @@ extension Wire {
                 body.append(slot < i.addresses.count ? i.addresses[slot] : Data(count: 4))
             }
             body.append(i.proof)
+        case .touchFrame(let frame):
+            let count = min(frame.contacts.count, 10)
+            body.append(1) // version
+            body.append(UInt8(count))
+            body.append(contentsOf: [0, 0])
+            appendLE(&body, frame.timestampUs)
+            for c in frame.contacts.prefix(count) {
+                appendLE(&body, c.contactId)
+                body.append(c.phase.rawValue)
+                body.append(contentsOf: [0, 0, 0])
+                appendLE(&body, c.x.bitPattern)
+                appendLE(&body, c.y.bitPattern)
+                appendLE(&body, c.radiusX.bitPattern)
+                appendLE(&body, c.radiusY.bitPattern)
+            }
         case .inputEvent(let e):
             body.append(e.inputVer)
             body.append(e.kind)

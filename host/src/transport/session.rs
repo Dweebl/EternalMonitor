@@ -184,6 +184,8 @@ pub struct Actions {
     /// produced when that client's HELLO2 asked for input relay). The
     /// transport dedupes per session and injects.
     pub input: Option<(u32, InputEvent)>,
+    /// A validated multi-touch frame from the connected client.
+    pub touch_frame: Option<eternal_wire::v2::control::TouchFrame>,
     /// That input arrived over [`INPUT_LATE`] late: the relay drops it,
     /// except a release of what the PC still holds.
     pub input_late: bool,
@@ -1084,6 +1086,7 @@ impl Session {
             | ControlMessage::ReceiverReport(_)
             | ControlMessage::Ping(_)
             | ControlMessage::InputEvent(_)
+            | ControlMessage::TouchFrame(_)
             | ControlMessage::Nack(_)) => message,
             // Host-outbound types arriving inbound: ignore.
             _ => return Actions::default(),
@@ -1116,6 +1119,13 @@ impl Session {
             ControlMessage::Ping(ping) => self.handle_ping(ping, now),
             ControlMessage::InputEvent(event) => {
                 self.handle_input(event, datagram.map(|(seq, _)| seq), now)
+            }
+            ControlMessage::TouchFrame(frame) => {
+                let mut actions = Actions::default();
+                if self.active.as_ref().is_some_and(|s| s.input_enabled) {
+                    actions.touch_frame = Some(frame);
+                }
+                actions
             }
             ControlMessage::Nack(nack) => self.handle_nack(nack, now),
             _ => Actions::default(),

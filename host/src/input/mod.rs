@@ -25,6 +25,9 @@ mod pen_device;
 #[cfg(any(windows, test))]
 mod probe_guard;
 
+pub mod touch_device;
+pub use touch_device::NativeTouchInjector;
+
 /// Desktop-space rectangle of the captured output (from DXGI's
 /// `DesktopCoordinates`) — the target space for absolute pointer mapping.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -464,6 +464,13 @@ final class ControlChannel {
         }
     }
 
+    func sendTouchFrame(_ frame: WireTouchFrame) {
+        queue.async { [self] in
+            guard sessionId != 0 else { return }
+            sendMessage(.touchFrame(frame))
+        }
+    }
+
     private func sendMessage(_ message: ControlMessage) {
         msgSeq &+= 1
         send(Wire.encodeControl(sessionId: sessionId, msgSeq: msgSeq, message: message))

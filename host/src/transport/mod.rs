@@ -1171,6 +1171,17 @@ async fn act(
                 .relay(session_id, event, geometry, actions.input_late);
         }
     }
+    if let Some(frame) = actions.touch_frame.take() {
+        static TOUCH_INJECTOR: std::sync::OnceLock<
+            parking_lot::Mutex<crate::input::NativeTouchInjector>,
+        > = std::sync::OnceLock::new();
+        shared.transport_beat.mark(Phase::Input);
+        if let Some(geometry) = *shared.capture_geometry.lock() {
+            let inj = TOUCH_INJECTOR
+                .get_or_init(|| parking_lot::Mutex::new(crate::input::NativeTouchInjector::new()));
+            inj.lock().inject_frame(&frame, geometry);
+        }
+    }
     if actions.force_idr || actions.new_target.is_some() {
         state.pointer.keyframe(now());
     }

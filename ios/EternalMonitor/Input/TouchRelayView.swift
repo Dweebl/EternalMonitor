@@ -17,6 +17,9 @@ struct TouchRelayView: UIViewRepresentable {
         view.onEvents = { [weak connectionManager] events in
             connectionManager?.sendInputs(events)
         }
+        view.onTouchFrame = { [weak connectionManager] frame in
+            connectionManager?.sendTouchFrame(frame)
+        }
         view.onKeyboardDismiss = { keyboardVisible = false }
         view.onToggleHUD = onToggleHUD
         return view
@@ -39,6 +42,11 @@ struct TouchRelayView: UIViewRepresentable {
 
 final class RelayTouchUIView: UIView {
     var onEvents: (([WireInputEvent]) -> Void)?
+    var onTouchFrame: ((WireTouchFrame) -> Void)?
+
+    override var editingInteractionConfiguration: UIEditingInteractionConfiguration {
+        .none
+    }
     var onKeyboardDismiss: (() -> Void)?
     var commandAsControl = true
     var keyboardSupported = false
@@ -361,9 +369,51 @@ final class RelayTouchUIView: UIView {
                           height: delta.y * videoSize.height / rect.height)))
     }
 
+    private var touchContactIds: [ObjectIdentifier: UInt32] = [:]
+    private var nextTouchContactId: UInt32 = 1
+
+    private func emitTouchFrame(_ touches: Set<UITouch>, phase: WireTouchPhase, timeUs: UInt64) {
+        guard let onTouchFrame else { return }
+        var contacts: [WireTouchContact] = []
+        contacts.reserveCapacity(min(touches.count, 10))
+        for touch in touches {
+            if touch.type == .pencil || touch.type == .indirectPointer { continue }
+            if contacts.count >= 10 { break }
+            let key = ObjectIdentifier(touch)
+            let contactId: UInt32
+            if let existing = touchContactIds[key] {
+                contactId = existing
+            } else if phase == .down {
+                contactId = nextTouchContactId
+                nextTouchContactId = nextTouchContactId &+ 1
+                if nextTouchContactId == 0 { nextTouchContactId = 1 }
+                touchContactIds[key] = contactId
+            } else {
+                continue
+            }
+            if phase == .up || phase == .cancel {
+                touchContactIds.removeValue(forKey: key)
+            }
+            let pt = norm(touch) ?? TouchRelayMachine.Point(x: 0.5, y: 0.5)
+            let radius = Float(max(1.0, touch.majorRadius))
+            contacts.append(WireTouchContact(
+                contactId: contactId,
+                phase: phase,
+                x: Float(pt.x),
+                y: Float(pt.y),
+                radiusX: radius,
+                radiusY: radius
+            ))
+        }
+        if !contacts.isEmpty {
+            onTouchFrame(WireTouchFrame(timestampUs: timeUs, contacts: contacts))
+        }
+    }
+
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         guard active else { return }
         let now = ControlChannel.clientNowUs()
+        emitTouchFrame(touches, phase: .down, timeUs: now)
         // Process Pencil first even when UIKit delivers palm and tip together.
         if nativePenSupported, let touch = touches.first(where: { $0.type == .pencil }) {
             if let reading = pencilReading(touch) {
@@ -399,10 +449,6 @@ final class RelayTouchUIView: UIView {
         let activeCount = event?.allTouches?.filter {
             $0.type == .direct && !ignoredTouches.contains($0) && $0.phase != .ended && $0.phase != .cancelled
         }.count ?? 0
-        if activeCount >= 3 && !hudTapFired {
-            hudTapFired = true
-            run(machine.threeFingerTap(timeUs: now))
-        }
 
         guard activeCount > 0, !pencil.isDown, !drawingMode else { return }
         holdTimer?.cancel()
@@ -419,6 +465,7 @@ final class RelayTouchUIView: UIView {
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
         guard active else { return }
+        emitTouchFrame(touches, phase: .move, timeUs: ControlChannel.clientNowUs())
         if let pencilTouch, touches.contains(pencilTouch) {
             let samples = event?.coalescedTouches(for: pencilTouch) ?? [pencilTouch]
             let events = samples.compactMap { pencilReading($0, clamp: true) }.flatMap { pencil.moved($0) }
@@ -453,6 +500,7 @@ final class RelayTouchUIView: UIView {
 
     private func finish(_ touches: Set<UITouch>, with event: UIEvent?, cancelled: Bool) {
         let now = ControlChannel.clientNowUs()
+        emitTouchFrame(touches, phase: cancelled ? .cancel : .up, timeUs: now)
         if let pencilTouch, touches.contains(pencilTouch) {
             if !cancelled {
                 let samples = event?.coalescedTouches(for: pencilTouch) ?? []

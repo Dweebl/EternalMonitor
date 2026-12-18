@@ -1,0 +1,46 @@
+name: Sync Upstream
+
+on:
+  schedule:
+    - cron: '0 6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  sync-upstream:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Configure git
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+      - name: Add upstream remote and fetch
+        run: |
+          git remote add upstream https://github.com/sidebandstudio/EternalMonitor.git || true
+          git fetch upstream main
+          git fetch origin main feat/native-windows-touch
+
+      - name: Fast-forward origin/main
+        run: |
+          git checkout -B main origin/main
+          git merge --ff-only upstream/main
+          git push origin main
+
+      - name: Rebase feat/native-windows-touch onto upstream/main
+        run: |
+          git checkout -B feat/native-windows-touch origin/feat/native-windows-touch
+          if ! git rebase upstream/main; then
+            echo "Rebase conflict detected; aborting cleanly."
+            git rebase --abort
+            exit 1
+          fi
+          git push origin feat/native-windows-touch --force-with-lease

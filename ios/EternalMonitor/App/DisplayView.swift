@@ -7,6 +7,8 @@ struct DisplayView: View {
     @Environment(\.horizontalSizeClass) private var sizeClass
 
     @State private var showHUD = true
+    @State private var pillOffset: CGSize = .zero
+    @GestureState private var pillDrag: CGSize = .zero
     @State private var hudDismissTask: Task<Void, Never>?
     @State private var showQualityPopover = false
     @State private var showSettings = false
@@ -76,6 +78,8 @@ struct DisplayView: View {
                     .transition(.opacity)
                     .allowsHitTesting(false)
             }
+
+            floatingMenuPill
 
             VStack {
                 HStack {
@@ -189,6 +193,39 @@ struct DisplayView: View {
 
     private var audioPlaying: Bool {
         connectionManager.audioStats.playing && settings.playPCaudio
+    }
+
+    private var floatingMenuPill: some View {
+        Button {
+            toggleHUD()
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "sidebar.left")
+                    .font(.system(size: 15, weight: .semibold))
+                if showHUD {
+                    statsPill
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .foregroundStyle(Theme.text)
+            .background(glass(Capsule()))
+            .shadow(color: .black.opacity(0.25), radius: 6, y: 2)
+        }
+        .buttonStyle(.plain)
+        .offset(x: pillOffset.width + pillDrag.width, y: pillOffset.height + pillDrag.height)
+        .gesture(
+            DragGesture()
+                .updating($pillDrag) { value, state, _ in
+                    state = value.translation
+                }
+                .onEnded { value in
+                    pillOffset.width += value.translation.width
+                    pillOffset.height += value.translation.height
+                }
+        )
+        .accessibilityLabel(L("Toggle controls and stats"))
+        .accessibilityIdentifier("display.floatingMenuPill")
     }
 
     // MARK: - Stats pill

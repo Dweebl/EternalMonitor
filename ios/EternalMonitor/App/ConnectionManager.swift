@@ -490,6 +490,11 @@ final class ConnectionManager: ObservableObject {
             timeUs: ControlChannel.clientNowUs(), reliable: mediaLink?.isUSB == true))
     }
 
+    func sendTouchFrame(_ frame: WireTouchFrame) {
+        guard sessionWantsInput else { return }
+        controlChannelBox.value?.sendTouchFrame(frame)
+    }
+
     // MARK: - Connect / Disconnect
 
     /// `found`: the address is the one Bonjour listed for the PC, so the PC
