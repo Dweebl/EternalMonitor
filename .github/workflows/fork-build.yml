@@ -97,7 +97,7 @@ jobs:
           if-no-files-found: error
 
   ios-ipa:
-    runs-on: macos-15
+    runs-on: macos-15-intel
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -106,6 +106,7 @@ jobs:
 
       - name: Select Xcode
         run: |
+          ls -d /Applications/Xcode*.app || true
           if [ -d /Applications/Xcode_26.3.app/Contents/Developer ]; then
             echo "DEVELOPER_DIR=/Applications/Xcode_26.3.app/Contents/Developer" >> "$GITHUB_ENV"
           elif [ -d /Applications/Xcode_16.4.app/Contents/Developer ]; then
@@ -114,12 +115,43 @@ jobs:
             echo "DEVELOPER_DIR=$(xcode-select -p)" >> "$GITHUB_ENV"
           fi
 
+      - name: Show Xcode version
+        run: xcodebuild -version
+
       - name: Install XcodeGen
         run: brew install xcodegen
 
       - name: Generate Xcode project
         working-directory: ios
         run: xcodegen generate
+
+      - name: Run iOS unit tests
+        run: |
+          UDID=$(python3 - <<'PY'
+          import json, subprocess, sys
+          data = json.loads(subprocess.check_output(["xcrun", "simctl", "list", "devices", "available", "-j"]))
+          candidates = []
+          for runtime, devices in data.get("devices", {}).items():
+              if "iOS" not in runtime:
+                  continue
+              for d in devices:
+                  if d.get("isAvailable") and "iPad" in d.get("name", ""):
+                      candidates.append((runtime, d["name"], d["udid"]))
+          if not candidates:
+              sys.exit("No available iPad simulator found")
+          candidates.sort(reverse=True)
+          print(candidates[0][2])
+          PY
+          )
+          echo "Running EternalMonitorTests on iPad simulator $UDID"
+          xcodebuild test \
+            -project ios/EternalMonitor.xcodeproj \
+            -scheme EternalMonitor \
+            -destination "platform=iOS Simulator,id=$UDID" \
+            -parallel-testing-enabled NO \
+            -only-testing:EternalMonitorTests \
+            CODE_SIGNING_ALLOWED=YES \
+            CODE_SIGN_IDENTITY=-
 
       - name: Archive unsigned iOS app
         run: |
