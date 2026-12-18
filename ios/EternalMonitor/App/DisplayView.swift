@@ -7,8 +7,10 @@ struct DisplayView: View {
     @Environment(\.horizontalSizeClass) private var sizeClass
 
     @State private var showHUD = true
-    @State private var pillOffset: CGSize = .zero
-    @GestureState private var pillDrag: CGSize = .zero
+    @State private var canvasSize: CGSize = .zero
+    @State private var pillPosition: CGPoint = CGPoint(x: 16, y: 20)
+    @State private var pillDragStart: CGPoint? = nil
+    @State private var pillMoved = false
     @State private var hudDismissTask: Task<Void, Never>?
     @State private var showQualityPopover = false
     @State private var showSettings = false
@@ -79,8 +81,6 @@ struct DisplayView: View {
                     .allowsHitTesting(false)
             }
 
-            floatingMenuPill
-
             VStack {
                 HStack {
                     Spacer()
@@ -132,6 +132,18 @@ struct DisplayView: View {
                 .allowsHitTesting(showHUD)
                 .accessibilityHidden(!showHUD)
             }
+        }
+        .coordinateSpace(name: "displayCanvas")
+        .background(
+            GeometryReader { proxy in
+                Color.clear
+                    .onAppear { updateCanvasSize(proxy.size) }
+                    .onChange(of: proxy.size) { _, newSize in updateCanvasSize(newSize) }
+            }
+            .allowsHitTesting(false)
+        )
+        .overlay(alignment: .topLeading) {
+            floatingMenuPill
         }
         .statusBarHidden(true)
         .persistentSystemOverlays(.hidden)
@@ -195,37 +207,58 @@ struct DisplayView: View {
         connectionManager.audioStats.playing && settings.playPCaudio
     }
 
+    private func updateCanvasSize(_ size: CGSize) {
+        canvasSize = size
+        pillPosition = clampedPillPosition(pillPosition, in: size)
+    }
+
+    private func clampedPillPosition(_ p: CGPoint, in size: CGSize) -> CGPoint {
+        let maxX = max(8, size.width > 0 ? size.width - 52 : 1000)
+        let maxY = max(8, size.height > 0 ? size.height - 52 : 1000)
+        return CGPoint(x: min(max(8, p.x), maxX), y: min(max(8, p.y), maxY))
+    }
+
     private var floatingMenuPill: some View {
-        Button {
-            toggleHUD()
-        } label: {
-            HStack(spacing: 6) {
-                Image(systemName: "sidebar.left")
-                    .font(.system(size: 15, weight: .semibold))
-                if showHUD {
-                    statsPill
-                }
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
+        let pos = clampedPillPosition(pillPosition, in: canvasSize)
+        return Image(systemName: showHUD ? "xmark" : "slider.horizontal.3")
+            .font(.system(size: 16, weight: .semibold))
+            .frame(width: 44, height: 44)
             .foregroundStyle(Theme.text)
-            .background(glass(Capsule()))
-            .shadow(color: .black.opacity(0.25), radius: 6, y: 2)
-        }
-        .buttonStyle(.plain)
-        .offset(x: pillOffset.width + pillDrag.width, y: pillOffset.height + pillDrag.height)
-        .gesture(
-            DragGesture()
-                .updating($pillDrag) { value, state, _ in
-                    state = value.translation
-                }
-                .onEnded { value in
-                    pillOffset.width += value.translation.width
-                    pillOffset.height += value.translation.height
-                }
-        )
-        .accessibilityLabel(L("Toggle controls and stats"))
-        .accessibilityIdentifier("display.floatingMenuPill")
+            .background(glass(Circle()))
+            .overlay(
+                Circle()
+                    .strokeBorder(showHUD ? Theme.accent.opacity(0.6) : Color.clear, lineWidth: 1.5)
+            )
+            .opacity(showHUD || pillDragStart != nil ? 1.0 : 0.72)
+            .shadow(color: .black.opacity(0.28), radius: 6, y: 2)
+            .contentShape(Circle())
+            .gesture(
+                DragGesture(minimumDistance: 0, coordinateSpace: .named("displayCanvas"))
+                    .onChanged { value in
+                        if pillDragStart == nil { pillDragStart = pillPosition }
+                        let dist = hypot(value.translation.width, value.translation.height)
+                        if dist > 6 {
+                            pillMoved = true
+                            let start = pillDragStart ?? pillPosition
+                            pillPosition = clampedPillPosition(
+                                CGPoint(x: start.x + value.translation.width,
+                                        y: start.y + value.translation.height),
+                                in: canvasSize
+                            )
+                        }
+                    }
+                    .onEnded { _ in
+                        if !pillMoved { toggleHUD() }
+                        pillDragStart = nil
+                        pillMoved = false
+                    }
+            )
+            .offset(x: pos.x, y: pos.y)
+            .accessibilityElement()
+            .accessibilityAddTraits(.isButton)
+            .accessibilityLabel(L("Toggle controls and stats"))
+            .accessibilityIdentifier("display.floatingMenuPill")
+            .accessibilityAction { toggleHUD() }
     }
 
     // MARK: - Stats pill

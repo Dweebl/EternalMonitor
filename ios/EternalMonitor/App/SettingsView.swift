@@ -108,6 +108,10 @@ struct SettingsView: View {
                         Toggle(isOn: $settings.controlPC) {
                             rowLabel(L("Control PC"), "hand.point.up.left")
                         }
+                        Toggle(isOn: $settings.nativeTouch) {
+                            rowLabel(L("Native Windows touch"), "hand.tap")
+                        }
+                        .accessibilityIdentifier("settings.nativeTouch")
                         Picker(selection: $settings.commandAsControl) {
                             Text("Ctrl").tag(true)
                             Text("Win").tag(false)
@@ -119,9 +123,10 @@ struct SettingsView: View {
                         sectionHeader(L("Control"))
                     } footer: {
                         footnote(
-                            "Tap to click, drag to move, two fingers to scroll, hold to right-click. "
-                                + "Keyboard, trackpad and Apple Pencil work too. Applies from the next connection. "
-                                + "While Control PC is on, tap with three fingers to show the controls."
+                            "Native Windows touch sends up to 10 fingers directly to Windows 11. "
+                                + "Turn it off to use legacy mouse emulation. "
+                                + "Keyboard, trackpad and Apple Pencil work too. "
+                                + "Tap the floating button to show or hide controls and stats."
                         )
                     }
                     .listRowBackground(Theme.surfaceRaised)

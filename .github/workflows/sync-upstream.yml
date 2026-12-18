@@ -11,6 +11,8 @@ permissions:
 jobs:
   sync-upstream:
     runs-on: ubuntu-latest
+    outputs:
+      changed: ${{ steps.rebase.outputs.changed }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -36,17 +38,26 @@ jobs:
           git push origin main
 
       - name: Rebase feat/native-windows-touch onto upstream/main
+        id: rebase
         run: |
           git checkout -B feat/native-windows-touch origin/feat/native-windows-touch
+          BEFORE=$(git rev-parse HEAD)
           if ! git rebase upstream/main; then
             echo "Rebase conflict detected; aborting cleanly."
             git rebase --abort
             exit 1
           fi
-          git push origin feat/native-windows-touch --force-with-lease
+          AFTER=$(git rev-parse HEAD)
+          if [ "$BEFORE" != "$AFTER" ]; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            git push origin feat/native-windows-touch --force-with-lease
+          else
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          fi
 
   rebuild-after-sync:
     needs: sync-upstream
+    if: needs.sync-upstream.outputs.changed == 'true' || github.event_name == 'workflow_dispatch'
     uses: ./.github/workflows/fork-build.yml
     permissions:
       contents: write

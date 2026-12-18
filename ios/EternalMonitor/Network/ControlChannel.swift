@@ -464,10 +464,14 @@ final class ControlChannel {
         }
     }
 
-    func sendTouchFrame(_ frame: WireTouchFrame) {
+    func sendTouchFrame(_ frame: WireTouchFrame, reliable: Bool = false) {
         queue.async { [self] in
-            guard sessionId != 0 else { return }
+            guard sessionId != 0, hostCaps & HelloAck.hostCapTouch != 0 else { return }
             sendMessage(.touchFrame(frame))
+            // Duplicate edge frames over UDP for loss tolerance.
+            if !reliable && frame.contacts.contains(where: { $0.phase != .move }) {
+                sendMessage(.touchFrame(frame))
+            }
         }
     }
 

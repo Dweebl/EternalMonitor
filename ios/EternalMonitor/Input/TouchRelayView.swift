@@ -32,6 +32,7 @@ struct TouchRelayView: UIViewRepresentable {
         view.commandAsControl = settings.commandAsControl
         view.keyboardSupported = connectionManager.sessionHasKeyboard
         view.nativePenSupported = connectionManager.sessionHasPen
+        view.nativeTouchEnabled = connectionManager.sessionHasTouch && settings.nativeTouch
         view.drawingMode = connectionManager.sessionDrawingMode
         view.active = active
         view.keyboardVisible = keyboardVisible
@@ -51,6 +52,13 @@ final class RelayTouchUIView: UIView {
     var commandAsControl = true
     var keyboardSupported = false
     var nativePenSupported = false
+    var nativeTouchEnabled = false {
+        didSet {
+            if oldValue != nativeTouchEnabled {
+                cancelActiveNativeTouches(timeUs: ControlChannel.clientNowUs())
+            }
+        }
+    }
     var drawingMode = false
     var keyboardVisible = false
     var active = true { didSet { if !active && oldValue { cancelInput(); resignFirstResponder(); keyboardInput.resignFirstResponder() } } }
@@ -87,7 +95,6 @@ final class RelayTouchUIView: UIView {
         return view
     }()
     private var holdTimer: DispatchWorkItem?
-    private var hudTapFired = false
     private var softwareKeyboardPresented = false
     /// When the last hardware key press arrived, until it explains a collapse.
     private var hardwareKeyUptime: TimeInterval?
@@ -263,6 +270,7 @@ final class RelayTouchUIView: UIView {
     @objc private func cancelInput() {
         holdTimer?.cancel()
         holdTimer = nil
+        cancelActiveNativeTouches(timeUs: ControlChannel.clientNowUs())
         onEvents?(keyboard.cancel() + pointer.ended(at: nil) + pencil.cancel())
         pencilTouch = nil
         ignoredTouches.removeAll()
@@ -284,6 +292,7 @@ final class RelayTouchUIView: UIView {
     private func pictureMoved() {
         holdTimer?.cancel()
         holdTimer = nil
+        cancelActiveNativeTouches(timeUs: ControlChannel.clientNowUs())
         // Keep tracking a cancelled tip until it lifts: its samples send
         // nothing more, and palms that land meanwhile are still rejected.
         onEvents?(pointer.ended(at: nil) + pencil.cancel())
@@ -369,55 +378,129 @@ final class RelayTouchUIView: UIView {
                           height: delta.y * videoSize.height / rect.height)))
     }
 
-    private var touchContactIds: [ObjectIdentifier: UInt32] = [:]
+    private struct NativeTouchState {
+        var contactId: UInt32
+        var x: Float
+        var y: Float
+        var radiusX: Float
+        var radiusY: Float
+    }
+
+    private var activeNativeTouches: [ObjectIdentifier: NativeTouchState] = [:]
     private var nextTouchContactId: UInt32 = 1
 
-    private func emitTouchFrame(_ touches: Set<UITouch>, phase: WireTouchPhase, timeUs: UInt64) {
+    private func scaledTouchRadius(_ touch: UITouch) -> (Float, Float) {
+        let base = Float(max(1.0, touch.majorRadius))
+        let rect = mapper.contentRect
+        let scaleX = rect.width > 0 && videoSize.width > 0 ? Float(videoSize.width / rect.width) : 1.0
+        let scaleY = rect.height > 0 && videoSize.height > 0 ? Float(videoSize.height / rect.height) : 1.0
+        return (min(100, max(2, base * scaleX)), min(100, max(2, base * scaleY)))
+    }
+
+    private func cancelActiveNativeTouches(timeUs: UInt64) {
+        guard !activeNativeTouches.isEmpty else { return }
+        let contacts = activeNativeTouches.values.map { state in
+            WireTouchContact(
+                contactId: state.contactId,
+                phase: .cancel,
+                x: state.x,
+                y: state.y,
+                radiusX: state.radiusX,
+                radiusY: state.radiusY
+            )
+        }
+        activeNativeTouches.removeAll()
+        onTouchFrame?(WireTouchFrame(timestampUs: timeUs, contacts: contacts))
+    }
+
+    private func emitNativeTouchFrame(
+        _ changedTouches: Set<UITouch>,
+        phase: WireTouchPhase,
+        event: UIEvent?,
+        timeUs: UInt64
+    ) {
         guard let onTouchFrame else { return }
         var contacts: [WireTouchContact] = []
-        contacts.reserveCapacity(min(touches.count, 10))
-        for touch in touches {
+        contacts.reserveCapacity(10)
+        var handledKeys = Set<ObjectIdentifier>()
+
+        for touch in changedTouches {
             if touch.type == .pencil || touch.type == .indirectPointer { continue }
-            if contacts.count >= 10 { break }
-            let key = ObjectIdentifier(touch)
-            let contactId: UInt32
-            if let existing = touchContactIds[key] {
-                contactId = existing
-            } else if phase == .down {
-                contactId = nextTouchContactId
-                nextTouchContactId = nextTouchContactId &+ 1
-                if nextTouchContactId == 0 { nextTouchContactId = 1 }
-                touchContactIds[key] = contactId
-            } else {
+            if ignoredTouches.contains(touch) {
+                if phase == .up || phase == .cancel { ignoredTouches.remove(touch) }
                 continue
             }
-            if phase == .up || phase == .cancel {
-                touchContactIds.removeValue(forKey: key)
+            let key = ObjectIdentifier(touch)
+            handledKeys.insert(key)
+            let (rx, ry) = scaledTouchRadius(touch)
+
+            switch phase {
+            case .down:
+                guard let pt = mapper.normalizeFloat(touch.location(in: self), clamp: false) else {
+                    ignoredTouches.insert(touch)
+                    continue
+                }
+                let contactId: UInt32
+                if let existing = activeNativeTouches[key] {
+                    contactId = existing.contactId
+                } else {
+                    guard activeNativeTouches.count < 10 else { continue }
+                    contactId = nextTouchContactId
+                    nextTouchContactId = nextTouchContactId &+ 1
+                    if nextTouchContactId == 0 { nextTouchContactId = 1 }
+                }
+                activeNativeTouches[key] = NativeTouchState(contactId: contactId, x: pt.x, y: pt.y, radiusX: rx, radiusY: ry)
+                contacts.append(WireTouchContact(contactId: contactId, phase: .down, x: pt.x, y: pt.y, radiusX: rx, radiusY: ry))
+
+            case .move:
+                guard var state = activeNativeTouches[key] else { continue }
+                if let pt = mapper.normalizeFloat(touch.location(in: self), clamp: true) {
+                    state.x = pt.x
+                    state.y = pt.y
+                }
+                state.radiusX = rx
+                state.radiusY = ry
+                activeNativeTouches[key] = state
+                contacts.append(WireTouchContact(contactId: state.contactId, phase: .move, x: state.x, y: state.y, radiusX: rx, radiusY: ry))
+
+            case .up, .cancel:
+                guard let state = activeNativeTouches.removeValue(forKey: key) else { continue }
+                // Reuse exact previous coordinates for Windows UP/CANCELED invariants.
+                contacts.append(WireTouchContact(contactId: state.contactId, phase: phase, x: state.x, y: state.y, radiusX: state.radiusX, radiusY: state.radiusY))
             }
-            let pt = norm(touch) ?? TouchRelayMachine.Point(x: 0.5, y: 0.5)
-            let radius = Float(max(1.0, touch.majorRadius))
-            contacts.append(WireTouchContact(
-                contactId: contactId,
-                phase: phase,
-                x: Float(pt.x),
-                y: Float(pt.y),
-                radiusX: radius,
-                radiusY: radius
-            ))
         }
+
+        // Include remaining active contacts so each TouchFrame is a complete multi-touch snapshot.
+        let allTouches = event?.allTouches ?? []
+        var liveByKey: [ObjectIdentifier: UITouch] = [:]
+        for t in allTouches where t.type == .direct {
+            liveByKey[ObjectIdentifier(t)] = t
+        }
+        for (key, var state) in activeNativeTouches where !handledKeys.contains(key) {
+            if let t = liveByKey[key], let pt = mapper.normalizeFloat(t.location(in: self), clamp: true) {
+                let (rx, ry) = scaledTouchRadius(t)
+                state.x = pt.x
+                state.y = pt.y
+                state.radiusX = rx
+                state.radiusY = ry
+                activeNativeTouches[key] = state
+            }
+            contacts.append(WireTouchContact(contactId: state.contactId, phase: .move, x: state.x, y: state.y, radiusX: state.radiusX, radiusY: state.radiusY))
+        }
+
         if !contacts.isEmpty {
-            onTouchFrame(WireTouchFrame(timestampUs: timeUs, contacts: contacts))
+            onTouchFrame(WireTouchFrame(timestampUs: timeUs, contacts: Array(contacts.prefix(10))))
         }
     }
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         guard active else { return }
         let now = ControlChannel.clientNowUs()
-        emitTouchFrame(touches, phase: .down, timeUs: now)
         // Process Pencil first even when UIKit delivers palm and tip together.
         if nativePenSupported, let touch = touches.first(where: { $0.type == .pencil }) {
             if let reading = pencilReading(touch) {
                 holdTimer?.cancel()
+                cancelActiveNativeTouches(timeUs: now)
                 run(machine.threeFingerTap(timeUs: now).filter {
                     if case .toggleHUD = $0 { return false }; return true
                 })
@@ -427,6 +510,16 @@ final class RelayTouchUIView: UIView {
                 onEvents?(pointer.ended(at: nil) + pencil.began(reading))
                 pencilTouch = touch
             }
+        }
+        if nativeTouchEnabled && !drawingMode && pencilTouch == nil && !pencil.isDown {
+            let direct = touches.filter { $0.type == .direct }
+            if !direct.isEmpty {
+                emitNativeTouchFrame(direct, phase: .down, event: event, timeUs: now)
+            }
+            for touch in touches where touch.type == .indirectPointer {
+                if keyboardSupported { onEvents?(pointer.began(at: norm(touch), mask: UInt8(truncatingIfNeeded: event?.buttonMask.rawValue ?? 1))) }
+            }
+            return
         }
         for touch in touches {
             if touch.type == .pencil && (nativePenSupported || drawingMode) { continue }
@@ -465,11 +558,20 @@ final class RelayTouchUIView: UIView {
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
         guard active else { return }
-        emitTouchFrame(touches, phase: .move, timeUs: ControlChannel.clientNowUs())
         if let pencilTouch, touches.contains(pencilTouch) {
             let samples = event?.coalescedTouches(for: pencilTouch) ?? [pencilTouch]
             let events = samples.compactMap { pencilReading($0, clamp: true) }.flatMap { pencil.moved($0) }
             onEvents?(events)
+            return
+        }
+        if nativeTouchEnabled && !drawingMode && !pencil.isDown {
+            let direct = touches.filter { $0.type == .direct }
+            if !direct.isEmpty {
+                emitNativeTouchFrame(direct, phase: .move, event: event, timeUs: ControlChannel.clientNowUs())
+            }
+            if let touch = touches.first(where: { $0.type == .indirectPointer && !ignoredTouches.contains($0) }) {
+                if keyboardSupported { onEvents?(pointer.moved(to: norm(touch))) }
+            }
             return
         }
         guard !pencil.isDown, let touch = touches.first(where: {
@@ -500,7 +602,6 @@ final class RelayTouchUIView: UIView {
 
     private func finish(_ touches: Set<UITouch>, with event: UIEvent?, cancelled: Bool) {
         let now = ControlChannel.clientNowUs()
-        emitTouchFrame(touches, phase: cancelled ? .cancel : .up, timeUs: now)
         if let pencilTouch, touches.contains(pencilTouch) {
             if !cancelled {
                 let samples = event?.coalescedTouches(for: pencilTouch) ?? []
@@ -508,6 +609,21 @@ final class RelayTouchUIView: UIView {
             }
             onEvents?(pencil.ended(pencilReading(pencilTouch, clamp: true), cancelled: cancelled))
             self.pencilTouch = nil
+        }
+        if nativeTouchEnabled && !drawingMode {
+            let direct = touches.filter { $0.type == .direct }
+            if !direct.isEmpty {
+                emitNativeTouchFrame(direct, phase: cancelled ? .cancel : .up, event: event, timeUs: now)
+            }
+            for touch in touches where touch.type == .indirectPointer {
+                if keyboardSupported { onEvents?(pointer.ended(at: norm(touch), remainingMask: UInt8(truncatingIfNeeded: event?.buttonMask.rawValue ?? 0))) }
+            }
+            let remaining = event?.allTouches?.filter { $0.phase != .ended && $0.phase != .cancelled }.count ?? 0
+            if remaining == 0 {
+                holdTimer?.cancel()
+                holdTimer = nil
+            }
+            return
         }
         for touch in touches {
             if ignoredTouches.remove(touch) != nil { continue }
@@ -523,7 +639,6 @@ final class RelayTouchUIView: UIView {
         if remaining == 0 {
             holdTimer?.cancel()
             holdTimer = nil
-            hudTapFired = false
         }
     }
 

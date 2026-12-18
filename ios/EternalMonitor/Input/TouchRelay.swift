@@ -68,6 +68,23 @@ struct ContentRectMapper {
             UInt16((ny.clamped01 * 65535).rounded())
         )
     }
+
+    /// Normalize a view point to continuous `[0.0, 1.0]` coordinates over the
+    /// displayed video content rect for native Windows multi-touch.
+    func normalizeFloat(_ point: CGPoint, clamp: Bool = false) -> (x: Float, y: Float)? {
+        let rect = contentRect
+        guard rect.width > 0, rect.height > 0 else { return nil }
+        let visible = visibleRect
+        if !clamp && !visible.insetBy(dx: -1, dy: -1).contains(point) { return nil }
+        var p = point
+        if clamp || fit == .fill {
+            p.x = Swift.min(visible.maxX, Swift.max(visible.minX, p.x))
+            p.y = Swift.min(visible.maxY, Swift.max(visible.minY, p.y))
+        }
+        let nx = (p.x - rect.minX) / rect.width
+        let ny = (p.y - rect.minY) / rect.height
+        return (Float(nx.clamped01), Float(ny.clamped01))
+    }
 }
 
 private extension CGFloat {

@@ -70,9 +70,20 @@ const START_WAIT: Duration = Duration::from_secs(1);
 /// What the injection thread drives: the input relay, or a test's fake.
 pub(crate) trait Sink {
     fn relay(&mut self, session_id: u32, event: &InputEvent, output: CaptureGeometry, late: bool);
+    fn relay_touch(
+        &mut self,
+        _session_id: u32,
+        _frame: &eternal_wire::v2::control::TouchFrame,
+        _output: CaptureGeometry,
+        _late: bool,
+    ) {
+    }
     fn reset(&mut self);
     fn keep_alive(&mut self, output: Option<CaptureGeometry>);
     fn pen_available(&self) -> bool;
+    fn touch_available(&self) -> bool {
+        false
+    }
     fn spaced_until(&self) -> Option<Instant>;
     fn tick_needed(&self) -> bool;
 }
@@ -85,6 +96,15 @@ impl Sink for InputRelay {
             InputRelay::relay(self, session_id, event, output);
         }
     }
+    fn relay_touch(
+        &mut self,
+        session_id: u32,
+        frame: &eternal_wire::v2::control::TouchFrame,
+        output: CaptureGeometry,
+        late: bool,
+    ) {
+        InputRelay::relay_touch(self, session_id, frame, output, late);
+    }
     fn reset(&mut self) {
         InputRelay::reset(self);
     }
@@ -93,6 +113,9 @@ impl Sink for InputRelay {
     }
     fn pen_available(&self) -> bool {
         InputRelay::pen_available(self)
+    }
+    fn touch_available(&self) -> bool {
+        InputRelay::touch_available(self)
     }
     fn spaced_until(&self) -> Option<Instant> {
         self.pen_spaced_until()
@@ -113,6 +136,12 @@ enum Command {
     Relay {
         session_id: u32,
         event: InputEvent,
+        output: CaptureGeometry,
+        late: bool,
+    },
+    RelayTouch {
+        session_id: u32,
+        frame: eternal_wire::v2::control::TouchFrame,
         output: CaptureGeometry,
         late: bool,
     },
@@ -166,6 +195,10 @@ impl Command {
     fn is_edge(&self) -> bool {
         match self {
             Command::Relay { event, .. } => event.phase != PHASE_MOVED,
+            Command::RelayTouch { frame, .. } => frame
+                .contacts
+                .iter()
+                .any(|c| c.phase != eternal_wire::v2::control::TouchPhase::Move),
             Command::Begin { .. } | Command::Reset | Command::End | Command::ReleaseAll => true,
         }
     }
@@ -176,6 +209,13 @@ impl Command {
             Command::Reset | Command::End | Command::ReleaseAll => true,
             Command::Begin { .. } => false,
             Command::Relay { event, .. } => event.phase > PHASE_MOVED,
+            Command::RelayTouch { frame, .. } => frame.contacts.iter().any(|c| {
+                matches!(
+                    c.phase,
+                    eternal_wire::v2::control::TouchPhase::Up
+                        | eternal_wire::v2::control::TouchPhase::Cancel
+                )
+            }),
         }
     }
 }
@@ -230,6 +270,9 @@ struct Shared {
     /// Whether the relay has a native pen device: 0 not known yet, 1 no,
     /// 2 yes.
     pen: AtomicU8,
+    /// Whether the relay has a native touch device: 0 not known yet, 1 no,
+    /// 2 yes.
+    touch: AtomicU8,
 }
 
 impl Shared {
@@ -361,6 +404,13 @@ impl InputThread {
             .map_or(0, |shared| shared.state.lock().relays_queued)
     }
 
+    /// Whether the relay has a native touch device, for the HELLO answer.
+    pub fn touch_available(&self) -> bool {
+        self.shared
+            .get()
+            .is_some_and(|shared| shared.touch.load(Ordering::SeqCst) == 2)
+    }
+
     /// At quit: release what the PC holds, after everything queued, and
     /// wait up to `limit` for it to reach Windows. Whether it did. A stream
     /// still running need not have queued its end.
@@ -409,6 +459,7 @@ fn spawn<S: Sink>(limits: Limits, sink: impl FnOnce() -> S + Send + 'static) -> 
         limits,
         next_generation: AtomicU64::new(1),
         pen: AtomicU8::new(0),
+        touch: AtomicU8::new(0),
     });
     let worker = Arc::clone(&shared);
     let spawned = std::thread::Builder::new()
@@ -421,6 +472,7 @@ fn spawn<S: Sink>(limits: Limits, sink: impl FnOnce() -> S + Send + 'static) -> 
     if let Err(error) = spawned {
         warn!(%error, "Could not start the input thread; input is ignored");
         shared.pen.store(1, Ordering::SeqCst);
+        shared.touch.store(1, Ordering::SeqCst);
     }
     shared
 }
@@ -428,6 +480,8 @@ fn spawn<S: Sink>(limits: Limits, sink: impl FnOnce() -> S + Send + 'static) -> 
 fn note_pen(shared: &Shared, sink: &impl Sink) {
     let pen = if sink.pen_available() { 2 } else { 1 };
     shared.pen.store(pen, Ordering::SeqCst);
+    let touch = if sink.touch_available() { 2 } else { 1 };
+    shared.touch.store(touch, Ordering::SeqCst);
 }
 
 /// One stream generation's handle on the input thread. Dropping it
@@ -475,6 +529,22 @@ impl Injector {
         self.push(Command::Relay {
             session_id,
             event,
+            output,
+            late,
+        });
+    }
+
+    /// Queue one session-validated multi-touch frame. Never waits for Windows.
+    pub fn relay_touch(
+        &self,
+        session_id: u32,
+        frame: eternal_wire::v2::control::TouchFrame,
+        output: CaptureGeometry,
+        late: bool,
+    ) {
+        self.push(Command::RelayTouch {
+            session_id,
+            frame,
             output,
             late,
         });
@@ -633,12 +703,25 @@ fn run<S: Sink>(shared: &Shared, sink: &mut S) {
                         current.relayed = true;
                     }
                 }
+                Command::RelayTouch {
+                    session_id,
+                    frame,
+                    output,
+                    late,
+                } if ours => {
+                    let stale = waited > shared.limits.stale_after;
+                    backlog.stale += u64::from(stale && !late);
+                    sink.relay_touch(session_id, &frame, output, late || stale);
+                    if let Some(current) = current.as_mut() {
+                        current.relayed = true;
+                    }
+                }
                 Command::ReleaseAll => {
                     current = None;
                     sink.reset();
                 }
                 // An ended generation's: its end released what it held.
-                Command::End | Command::Reset | Command::Relay { .. } => {}
+                Command::End | Command::Reset | Command::Relay { .. } | Command::RelayTouch { .. } => {}
             }
             if then_reset
                 && current

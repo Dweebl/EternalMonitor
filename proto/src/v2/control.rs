@@ -84,6 +84,8 @@ pub const HOSTCAP_MEDIA_SIZE: u16 = 1 << 7;
 /// asks early only a host that sets it, since an older one moves its window
 /// for any grant.
 pub const HOSTCAP_KEYFRAME_PER_LOSS: u16 = 1 << 8;
+/// Native Windows multi-touch injection via PacketType::TouchFrame (0x21).
+pub const HOSTCAP_TOUCH: u16 = 1 << 9;
 /// The smallest media datagram an iPad may ask for: the IPv4 minimum
 /// reassembly size, also the smallest packet size the PC's own setting takes.
 pub const MIN_MEDIA_DGRAM: u16 = 576;
@@ -1137,14 +1139,21 @@ pub fn parse_control(datagram: &[u8]) -> Result<(ControlHeader, ControlMessage),
             })
         }
         PacketType::TouchFrame => {
-            let _ver = r.u8()?;
-            let count = (r.u8()? as usize).min(MAX_TOUCH_CONTACTS);
+            let ver = r.u8()?;
+            if ver != 1 {
+                return Err(WireError::InvalidField("touch_version"));
+            }
+            let raw_count = r.u8()? as usize;
+            if raw_count > MAX_TOUCH_CONTACTS {
+                return Err(WireError::InvalidField("touch_count"));
+            }
             let _reserved = r.u16()?;
             let timestamp_us = r.u64()?;
-            let mut contacts = Vec::with_capacity(count);
-            for _ in 0..count {
+            let mut contacts = Vec::with_capacity(raw_count);
+            for _ in 0..raw_count {
                 let contact_id = r.u32()?;
-                let phase = TouchPhase::from_u8(r.u8()?).ok_or(WireError::InvalidField)?;
+                let phase = TouchPhase::from_u8(r.u8()?)
+                    .ok_or(WireError::InvalidField("touch_phase"))?;
                 let _reserved = r.take(3)?;
                 let x = f32::from_bits(r.u32()?);
                 let y = f32::from_bits(r.u32()?);
@@ -2086,7 +2095,28 @@ mod tests {
         let encoded = encode_control(77, 12, &ControlMessage::TouchFrame(frame.clone()));
         let (header, decoded) = parse_control(&encoded).expect("TouchFrame must decode");
         assert_eq!(header.session_id, 77);
-        assert_eq!(header.seq, 12);
+        assert_eq!(header.msg_seq, 12);
         assert_eq!(decoded, ControlMessage::TouchFrame(frame));
+
+        let mut bad_ver = encoded.clone();
+        bad_ver[CONTROL_HEADER_SIZE] = 2;
+        assert_eq!(
+            parse_control(&bad_ver),
+            Err(WireError::InvalidField("touch_version"))
+        );
+
+        let mut bad_count = encoded.clone();
+        bad_count[CONTROL_HEADER_SIZE + 1] = (MAX_TOUCH_CONTACTS + 1) as u8;
+        assert_eq!(
+            parse_control(&bad_count),
+            Err(WireError::InvalidField("touch_count"))
+        );
+
+        let mut bad_phase = encoded;
+        bad_phase[CONTROL_HEADER_SIZE + 12 + 4] = 99;
+        assert_eq!(
+            parse_control(&bad_phase),
+            Err(WireError::InvalidField("touch_phase"))
+        );
     }
 }

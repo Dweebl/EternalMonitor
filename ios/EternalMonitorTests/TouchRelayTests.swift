@@ -40,6 +40,49 @@ final class ContentRectMapperTests: XCTestCase {
         let empty = ContentRectMapper(viewSize: CGSize(width: 100, height: 100), videoSize: .zero)
         XCTAssertNil(empty.normalize(CGPoint(x: 50, y: 50)))
     }
+
+    func testNormalizeFloatCornersCenterAndLetterbox() {
+        let rect = mapper.contentRect
+        let topLeft = mapper.normalizeFloat(CGPoint(x: rect.minX, y: rect.minY))
+        XCTAssertEqual(topLeft?.x ?? -1, 0.0, accuracy: 0.001)
+        XCTAssertEqual(topLeft?.y ?? -1, 0.0, accuracy: 0.001)
+
+        let center = mapper.normalizeFloat(CGPoint(x: rect.midX, y: rect.midY))
+        XCTAssertEqual(center?.x ?? -1, 0.5, accuracy: 0.001)
+        XCTAssertEqual(center?.y ?? -1, 0.5, accuracy: 0.001)
+
+        let bottomRight = mapper.normalizeFloat(CGPoint(x: rect.maxX, y: rect.maxY))
+        XCTAssertEqual(bottomRight?.x ?? -1, 1.0, accuracy: 0.001)
+        XCTAssertEqual(bottomRight?.y ?? -1, 1.0, accuracy: 0.001)
+
+        XCTAssertNil(mapper.normalizeFloat(CGPoint(x: 600, y: 5), clamp: false))
+        let clamped = mapper.normalizeFloat(CGPoint(x: 600, y: 5), clamp: true)
+        XCTAssertEqual(clamped?.y ?? -1, 0.0, accuracy: 0.001)
+    }
+
+    func testTouchFrameWireRoundTrip() throws {
+        let frame = WireTouchFrame(
+            timestampUs: 123_456_789,
+            contacts: [
+                WireTouchContact(contactId: 1, phase: .down, x: 0.25, y: 0.75, radiusX: 10, radiusY: 12),
+                WireTouchContact(contactId: 2, phase: .move, x: 0.5, y: 0.5, radiusX: 8, radiusY: 8),
+                WireTouchContact(contactId: 3, phase: .up, x: 0.9, y: 0.1, radiusX: 6, radiusY: 6),
+            ]
+        )
+        let encoded = Wire.encodeControl(sessionId: 42, msgSeq: 7, message: .touchFrame(frame))
+        let (header, decoded) = try XCTUnwrap(Wire.parseControl(encoded))
+        XCTAssertEqual(header.sessionId, 42)
+        XCTAssertEqual(header.msgSeq, 7)
+        XCTAssertEqual(decoded, .touchFrame(frame))
+
+        var badVer = [UInt8](encoded)
+        badVer[16] = 2
+        XCTAssertNil(Wire.parseControl(Data(badVer)))
+
+        var badPhase = [UInt8](encoded)
+        badPhase[16 + 12 + 4] = 99
+        XCTAssertNil(Wire.parseControl(Data(badPhase)))
+    }
 }
 
 final class TouchRelayMachineTests: XCTestCase {

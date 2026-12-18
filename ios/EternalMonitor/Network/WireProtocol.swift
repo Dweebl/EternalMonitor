@@ -336,6 +336,8 @@ struct HelloAck: Equatable {
     /// The PC answers a GapLoss request at once when it names a frame from
     /// the PC's last recovery keyframe on (`ControlChannel.sendKeyframeRequest`).
     static let hostCapKeyframePerLoss: UInt16 = 1 << 8
+    /// Native Windows multi-touch injection via PacketType.touchFrame (0x21).
+    static let hostCapTouch: UInt16 = 1 << 9
     var status: HelloStatus
     var acceptedVersion: UInt8
     var clientNonce: UInt32
@@ -737,15 +739,15 @@ extension Wire {
             body.append(1) // version
             body.append(UInt8(count))
             body.append(contentsOf: [0, 0])
-            appendLE(&body, frame.timestampUs)
+            body.appendLE(frame.timestampUs)
             for c in frame.contacts.prefix(count) {
-                appendLE(&body, c.contactId)
+                body.appendLE(c.contactId)
                 body.append(c.phase.rawValue)
                 body.append(contentsOf: [0, 0, 0])
-                appendLE(&body, c.x.bitPattern)
-                appendLE(&body, c.y.bitPattern)
-                appendLE(&body, c.radiusX.bitPattern)
-                appendLE(&body, c.radiusY.bitPattern)
+                body.appendLE(c.x.bitPattern)
+                body.appendLE(c.y.bitPattern)
+                body.appendLE(c.radiusX.bitPattern)
+                body.appendLE(c.radiusY.bitPattern)
             }
         case .inputEvent(let e):
             body.append(e.inputVer)
@@ -870,6 +872,8 @@ extension Wire {
             message = .streamConfig(cfg)
         case .inputEvent:
             message = parseInputEvent(&r)
+        case .touchFrame:
+            message = parseTouchFrame(&r)
         case .pointerShape:
             message = parsePointerShape(&r)
         case .pointerState:
@@ -1042,6 +1046,36 @@ extension Wire {
             scrollDx: Int16(bitPattern: scrollDxRaw), scrollDy: Int16(bitPattern: scrollDyRaw),
             keycode: keycode, modifiers: modifiers, clientTimeUs: clientTimeUs,
             tiltX: tiltX, tiltY: tiltY))
+    }
+
+    private static func parseTouchFrame(_ r: inout WireReader) -> ControlMessage? {
+        guard let ver = r.readU8(), ver == 1,
+              let count = r.readU8(), count <= 10,
+              r.readU16() != nil,
+              let timestampUs = r.readU64()
+        else { return nil }
+        var contacts: [WireTouchContact] = []
+        contacts.reserveCapacity(Int(count))
+        for _ in 0..<Int(count) {
+            guard let contactId = r.readU32(),
+                  let phaseRaw = r.readU8(),
+                  let phase = WireTouchPhase(rawValue: phaseRaw),
+                  r.take(3) != nil,
+                  let xBits = r.readU32(),
+                  let yBits = r.readU32(),
+                  let rxBits = r.readU32(),
+                  let ryBits = r.readU32()
+            else { return nil }
+            contacts.append(WireTouchContact(
+                contactId: contactId,
+                phase: phase,
+                x: Float(bitPattern: xBits),
+                y: Float(bitPattern: yBits),
+                radiusX: Float(bitPattern: rxBits),
+                radiusY: Float(bitPattern: ryBits)
+            ))
+        }
+        return .touchFrame(WireTouchFrame(timestampUs: timestampUs, contacts: contacts))
     }
 }
 

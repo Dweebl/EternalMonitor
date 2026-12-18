@@ -483,6 +483,9 @@ final class ConnectionManager: ObservableObject {
     var sessionHasPen: Bool {
         sessionWantsInput && (hostInfo?.hostCaps ?? 0) & HelloAck.hostCapPen != 0
     }
+    var sessionHasTouch: Bool {
+        sessionWantsInput && (hostInfo?.hostCaps ?? 0) & HelloAck.hostCapTouch != 0
+    }
 
     func sendInputs(_ events: [WireInputEvent]) {
         guard sessionWantsInput else { return }
@@ -492,7 +495,7 @@ final class ConnectionManager: ObservableObject {
 
     func sendTouchFrame(_ frame: WireTouchFrame) {
         guard sessionWantsInput else { return }
-        controlChannelBox.value?.sendTouchFrame(frame)
+        controlChannelBox.value?.sendTouchFrame(frame, reliable: mediaLink?.isUSB == true)
     }
 
     // MARK: - Connect / Disconnect
@@ -2423,6 +2426,10 @@ final class AppSettings: ObservableObject {
     @Published var controlPC: Bool {
         didSet { UserDefaults.standard.set(controlPC, forKey: "controlPC") }
     }
+    /// Send raw multi-touch frames (up to 10 contacts) as native Windows touch.
+    @Published var nativeTouch: Bool {
+        didSet { UserDefaults.standard.set(nativeTouch, forKey: "nativeTouch") }
+    }
     @Published var drawingMode: Bool {
         didSet { UserDefaults.standard.set(drawingMode, forKey: "drawingMode") }
     }
@@ -2456,6 +2463,7 @@ final class AppSettings: ObservableObject {
         self.autoResumeOnForeground =
             defaults.flag(forKey: "autoResumeOnForeground")
         self.controlPC = defaults.flag(forKey: "controlPC")
+        self.nativeTouch = defaults.flag(forKey: "nativeTouch")
         self.drawingMode = defaults.bool(forKey: "drawingMode")
         self.commandAsControl = defaults.flag(forKey: "commandAsControl")
         self.autoReconnect = defaults.flag(forKey: "autoReconnect")

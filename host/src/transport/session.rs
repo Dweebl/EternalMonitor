@@ -185,7 +185,7 @@ pub struct Actions {
     /// transport dedupes per session and injects.
     pub input: Option<(u32, InputEvent)>,
     /// A validated multi-touch frame from the connected client.
-    pub touch_frame: Option<eternal_wire::v2::control::TouchFrame>,
+    pub touch_frame: Option<(u32, eternal_wire::v2::control::TouchFrame)>,
     /// That input arrived over [`INPUT_LATE`] late: the relay drops it,
     /// except a release of what the PC still holds.
     pub input_late: bool,
@@ -1121,11 +1121,7 @@ impl Session {
                 self.handle_input(event, datagram.map(|(seq, _)| seq), now)
             }
             ControlMessage::TouchFrame(frame) => {
-                let mut actions = Actions::default();
-                if self.active.as_ref().is_some_and(|s| s.input_enabled) {
-                    actions.touch_frame = Some(frame);
-                }
-                actions
+                self.handle_touch_frame(frame, datagram.map(|(seq, _)| seq), now)
             }
             ControlMessage::Nack(nack) => self.handle_nack(nack, now),
             _ => Actions::default(),
@@ -1170,6 +1166,30 @@ impl Session {
             .lateness(event.client_time_us, now)
             .is_some_and(|late| session.late_input.note(late, now));
         actions.input = Some((session.session_id, event));
+        actions
+    }
+
+    fn handle_touch_frame(
+        &mut self,
+        frame: eternal_wire::v2::control::TouchFrame,
+        msg_seq: Option<u32>,
+        now: Instant,
+    ) -> Actions {
+        let mut actions = Actions::default();
+        let Some(session) = self.active.as_mut() else {
+            return actions;
+        };
+        if session.info.feature_caps & FEATURE_WANTS_INPUT == 0 {
+            return actions;
+        }
+        if msg_seq.is_some_and(|seq| !session.input_seqs.accept(seq)) {
+            return actions;
+        }
+        actions.force_idr = session.heard(Heard::Input, now);
+        actions.input_late = session
+            .lateness(frame.timestamp_us, now)
+            .is_some_and(|late| session.late_input.note(late, now));
+        actions.touch_frame = Some((session.session_id, frame));
         actions
     }
 

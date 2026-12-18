@@ -334,6 +334,11 @@ impl ConfigSource for SharedConfigSource<'_> {
             } else {
                 0
             }
+            | if self.shared.input.touch_available() {
+                eternal_wire::v2::control::HOSTCAP_TOUCH
+            } else {
+                0
+            }
             | usb
             | if crate::audio::codec_available() {
                 eternal_wire::v2::control::HOSTCAP_AUDIO
@@ -1171,15 +1176,12 @@ async fn act(
                 .relay(session_id, event, geometry, actions.input_late);
         }
     }
-    if let Some(frame) = actions.touch_frame.take() {
-        static TOUCH_INJECTOR: std::sync::OnceLock<
-            parking_lot::Mutex<crate::input::NativeTouchInjector>,
-        > = std::sync::OnceLock::new();
+    if let Some((session_id, frame)) = actions.touch_frame.take() {
         shared.transport_beat.mark(Phase::Input);
         if let Some(geometry) = *shared.capture_geometry.lock() {
-            let inj = TOUCH_INJECTOR
-                .get_or_init(|| parking_lot::Mutex::new(crate::input::NativeTouchInjector::new()));
-            inj.lock().inject_frame(&frame, geometry);
+            state
+                .input
+                .relay_touch(session_id, frame, geometry, actions.input_late);
         }
     }
     if actions.force_idr || actions.new_target.is_some() {

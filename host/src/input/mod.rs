@@ -593,6 +593,7 @@ pub struct InputRelay {
     logged_mapping: Option<InputMapping>,
     #[cfg(windows)]
     pen_device: windows_inject::PenDevice,
+    touch_device: NativeTouchInjector,
 }
 
 #[derive(Debug, Default)]
@@ -781,9 +782,17 @@ impl InputRelay {
         }
     }
 
-    /// Whether the transport's refresh tick has pen work: a native device to
-    /// keep alive, or mouse fallback input Windows refused.
+    pub fn touch_available(&self) -> bool {
+        self.touch_device.available()
+    }
+
+    /// Whether the transport's refresh tick has pen or touch work: a native
+    /// device to keep alive, active touch contacts, or mouse fallback input
+    /// Windows refused.
     pub fn pen_tick_needed(&self) -> bool {
+        if self.touch_device.active_count() > 0 {
+            return true;
+        }
         #[cfg(windows)]
         {
             self.pen_device.available() || self.pen_device.mouse_waiting()
@@ -842,6 +851,7 @@ impl InputRelay {
 
     /// Release keys/buttons when a session ends, expires, or is superseded.
     pub fn reset(&mut self) {
+        self.touch_device.cancel_all();
         let releases = self.held.release();
         // The pen device ends only the pointer Windows holds, natively or on
         // the mouse fallback, and drops samples Windows never received,
@@ -911,6 +921,11 @@ impl InputRelay {
         let Some(output) = output else {
             return;
         };
+        if self.touch_device.active_count() > 0 {
+            let screen = current_virtual_screen(output);
+            self.touch_device
+                .keep_alive(output, screen, std::time::Instant::now());
+        }
         if let Some(refresh) = self.pen_refresh(std::time::Instant::now(), output) {
             let screen = current_virtual_screen(output);
             if let Some((session_id, _)) = self.session {
@@ -941,6 +956,28 @@ impl InputRelay {
         self.held.record(&[Injection::Pen(sample)]);
         self.last_pen_input = Some(now);
         Some(Injection::Pen(sample))
+    }
+
+    /// Map and inject one session-validated multi-touch frame.
+    pub fn relay_touch(
+        &mut self,
+        session_id: u32,
+        frame: &eternal_wire::v2::control::TouchFrame,
+        output: CaptureGeometry,
+        late: bool,
+    ) {
+        match &self.session {
+            Some((id, _)) if *id == session_id => {}
+            _ => {
+                self.reset();
+                self.session = Some((session_id, EventDeduper::default()));
+            }
+        }
+        let screen = current_virtual_screen(output);
+        self.log_mapping(session_id, output, screen);
+        self.output = Some(output);
+        self.touch_device
+            .inject_frame(frame, output, screen, late, std::time::Instant::now());
     }
 
     /// Dedupe, map, and inject one session-validated event.
