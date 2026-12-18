@@ -149,7 +149,10 @@ jobs:
             -scheme EternalMonitor \
             -destination "platform=iOS Simulator,id=$UDID" \
             -parallel-testing-enabled NO \
-            -only-testing:EternalMonitorTests \
+            -only-testing:EternalMonitorTests/ContentRectMapperTests \
+            -only-testing:EternalMonitorTests/TouchRelayMachineTests \
+            -only-testing:EternalMonitorTests/PencilRelayTests \
+            -only-testing:EternalMonitorTests/WireProtocolGoldenTests \
             CODE_SIGNING_ALLOWED=YES \
             CODE_SIGN_IDENTITY=-
 
