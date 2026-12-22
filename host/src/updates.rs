@@ -1981,8 +1981,14 @@ fn state_path() -> Option<PathBuf> {
     crate::settings::app_data_dir().map(|dir| dir.join("update-state.json"))
 }
 
-/// Installers go under local (not roaming) app data.
+/// Installers go under `<exe_dir>/data/updates` in portable mode, otherwise
+/// local (not roaming) app data.
 fn download_dir() -> PathBuf {
+    if crate::settings::is_portable() {
+        if let Some(dir) = crate::settings::app_data_dir() {
+            return dir.join("updates");
+        }
+    }
     std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir)

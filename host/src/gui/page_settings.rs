@@ -226,17 +226,25 @@ impl AnalyzerApp {
             }
             widgets::divider(ui);
             if cfg!(windows) {
-                let mut boot = self.settings_start_on_boot;
+                let portable = crate::settings::is_portable();
+                let mut boot = !portable && self.settings_start_on_boot;
+                let desc = if portable {
+                    "Disabled in portable mode so deleting this folder leaves no Windows Registry entries."
+                } else {
+                    "Opens EternalMonitor when you sign in, so your iPad can connect right away."
+                };
                 widgets::setting_row(
                     ui,
                     tr("Start with Windows"),
-                    "Opens EternalMonitor when you sign in, so your iPad can connect right away.",
+                    desc,
                     64.0,
                     |ui| {
-                        widgets::toggle(ui, &mut boot, "Start on Windows startup");
+                        ui.add_enabled_ui(!portable, |ui| {
+                            widgets::toggle(ui, &mut boot, "Start on Windows startup");
+                        });
                     },
                 );
-                if boot != self.settings_start_on_boot {
+                if !portable && boot != self.settings_start_on_boot {
                     self.set_start_on_boot(boot);
                 }
                 widgets::divider(ui);

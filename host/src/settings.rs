@@ -7,6 +7,8 @@ use tracing::{info, warn};
 
 const SETTINGS_FILE_NAME: &str = "settings.json";
 const APP_FOLDER: &str = "EternalMonitor";
+const PORTABLE_MARKER_FILE: &str = "portable.txt";
+const PORTABLE_DATA_DIR: &str = "data";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SettingsFile {
@@ -342,11 +344,37 @@ impl SettingsFile {
     }
 }
 
-/// The per-user writable data directory for EternalMonitor (`%APPDATA%/EternalMonitor` on
-/// Windows, `~/Library/Application Support/EternalMonitor` elsewhere). Used for settings, the
-/// session log, and AMF diagnostics so they keep working when the app is installed read-only
-/// under `Program Files`. Returns `None` only if neither `APPDATA` nor `HOME` is set.
+/// Returns `<exe_dir>/data` when running in single-folder portable mode
+/// (triggered by a `portable.txt` marker file or an existing `data` directory
+/// alongside the executable).
+fn portable_data_dir_for(exe: &Path) -> Option<PathBuf> {
+    let dir = exe.parent()?;
+    if dir.join(PORTABLE_MARKER_FILE).is_file() || dir.join(PORTABLE_DATA_DIR).is_dir() {
+        Some(dir.join(PORTABLE_DATA_DIR))
+    } else {
+        None
+    }
+}
+
+/// Whether the current executable is running in single-folder portable mode.
+pub fn is_portable() -> bool {
+    std::env::current_exe()
+        .ok()
+        .and_then(|exe| portable_data_dir_for(&exe))
+        .is_some()
+}
+
+/// The per-user writable data directory for EternalMonitor: `<exe_dir>/data`
+/// in portable mode, otherwise `%APPDATA%/EternalMonitor` on Windows or
+/// `~/Library/Application Support/EternalMonitor` elsewhere. Returns `None`
+/// only if neither portable mode nor `APPDATA`/`HOME` is available.
 pub fn app_data_dir() -> Option<PathBuf> {
+    if let Some(portable) = std::env::current_exe()
+        .ok()
+        .and_then(|exe| portable_data_dir_for(&exe))
+    {
+        return Some(portable);
+    }
     let base = std::env::var("APPDATA")
         .ok()
         .map(PathBuf::from)
@@ -765,5 +793,32 @@ mod tests {
         assert!(parsed.feedback_ask_done);
         assert_eq!(parsed.feedback_sessions, 2);
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn portable_data_dir_activates_on_marker_or_data_folder() {
+        let root = std::env::temp_dir().join(format!("eternal-portable-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let exe = root.join("EternalMonitor-host.exe");
+
+        // (a) Empty folder -> not portable
+        assert_eq!(portable_data_dir_for(&exe), None);
+
+        // (b) Regular file named `data` without marker -> not portable
+        fs::write(root.join(PORTABLE_DATA_DIR), "not a dir").unwrap();
+        assert_eq!(portable_data_dir_for(&exe), None);
+        fs::remove_file(root.join(PORTABLE_DATA_DIR)).unwrap();
+
+        // (c) `portable.txt` marker -> portable (`<dir>/data`)
+        fs::write(root.join(PORTABLE_MARKER_FILE), "").unwrap();
+        assert_eq!(portable_data_dir_for(&exe), Some(root.join(PORTABLE_DATA_DIR)));
+        fs::remove_file(root.join(PORTABLE_MARKER_FILE)).unwrap();
+
+        // (d) `data/` directory without marker -> portable (`<dir>/data`)
+        fs::create_dir_all(root.join(PORTABLE_DATA_DIR)).unwrap();
+        assert_eq!(portable_data_dir_for(&exe), Some(root.join(PORTABLE_DATA_DIR)));
+
+        fs::remove_dir_all(&root).unwrap();
     }
 }

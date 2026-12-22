@@ -12,7 +12,8 @@ Set-Location $repo
 $version = [regex]::Match((Get-Content -Raw "host\Cargo.toml"), 'version\s*=\s*"([^"]+)"').Groups[1].Value
 if (-not $version) { throw "Could not read the package version from host\Cargo.toml" }
 $distDir = "dist"
-$zipName = "EternalMonitor-v$version-windows.zip"
+$outDir = "build\out"
+$zipName = Join-Path $outDir "EternalMonitor-v$version-windows-portable.zip"
 
 function Resolve-FfmpegDir {
     if ($env:FFMPEG_DIR) { return $env:FFMPEG_DIR }
@@ -22,6 +23,8 @@ function Resolve-FfmpegDir {
         if (-not $m.Success) { $m = [regex]::Match($cargoConfig, 'FFMPEG_DIR\s*=\s*"([^"]+)"') }
         if ($m.Success) { return $m.Groups[1].Value }
     }
+    $localSdk = Join-Path $repo "build\sdk\ffmpeg-7.1.1"
+    if (Test-Path (Join-Path $localSdk "bin\ffmpeg.exe")) { return $localSdk }
     throw "FFMPEG_DIR is not set. Point it at your FFmpeg 7.1 shared SDK (the folder containing bin\avcodec-*.dll)."
 }
 
@@ -44,8 +47,15 @@ Copy-Item "LICENSE" "$distDir\"
 Copy-Item "scripts\QUICKSTART.txt" "$distDir\"
 Copy-Item "host\assets\fonts\OFL.txt" "$distDir\Geist-OFL.txt"
 Copy-Item "host\assets\fonts\Noto-OFL.txt" "$distDir\Noto-OFL.txt"
+New-Item -ItemType Directory -Path "$distDir\data" -Force | Out-Null
+@(
+    "EternalMonitor Portable Mode"
+    "All settings, logs, crash dumps, renderer cache, diagnostics, and updates stay inside .\data\."
+    "Delete this folder to uninstall completely."
+) | Set-Content -Path "$distDir\portable.txt" -Encoding UTF8
 
 Write-Host "[4/5] Zipping..."
+New-Item -ItemType Directory -Path $outDir -Force | Out-Null
 Compress-Archive -Path "$distDir\*" -DestinationPath $zipName -Force
 
 Write-Host "[5/5] SHA256..."

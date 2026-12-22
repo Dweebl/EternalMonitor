@@ -516,10 +516,15 @@ impl AnalyzerApp {
             .store(persisted.stream_audio, Ordering::SeqCst);
 
         // The registry is the ground truth; an entry that is on is written
-        // again for the current exe, with the sign-in argument.
-        let start_on_boot = crate::autostart::refresh_at_launch(read_startup_registry(), || {
-            set_startup_registry(true)
-        });
+        // again for the current exe, with the sign-in argument. Portable mode
+        // never touches the Windows Run key.
+        let start_on_boot = if crate::settings::is_portable() {
+            false
+        } else {
+            crate::autostart::refresh_at_launch(read_startup_registry(), || {
+                set_startup_registry(true)
+            })
+        };
 
         #[cfg(windows)]
         let tray = tray::Tray::new(cc, persisted.keep_running_in_tray);
@@ -862,6 +867,10 @@ impl AnalyzerApp {
     }
 
     fn set_start_on_boot(&mut self, enabled: bool) {
+        if crate::settings::is_portable() {
+            self.settings_start_on_boot = false;
+            return;
+        }
         match set_startup_registry(enabled) {
             Ok(()) => {
                 self.settings_start_on_boot = enabled;
