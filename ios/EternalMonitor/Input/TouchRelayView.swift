@@ -81,6 +81,7 @@ final class RelayTouchUIView: UIView {
     private var pencilTouch: UITouch?
     private var ignoredTouches = Set<UITouch>()
     private var inputBounds = CGSize.zero
+    private var appliedLanguage: AppLanguage?
     private var keyboard = KeyboardRelayMachine()
     private var pointer = PointerRelayMachine()
     private lazy var keyboardInput: RelayKeyboardInputView = {
@@ -215,6 +216,9 @@ final class RelayTouchUIView: UIView {
     @objc private func resumeInput() { updateKeyboardPresentation() }
 
     func updateLanguage() {
+        let current = LanguageStore.shared.current
+        guard appliedLanguage != current else { return }
+        appliedLanguage = current
         accessibilityLabel = L("Remote control surface. Touches control the PC.")
         keyboardInput.updateLanguage()
     }

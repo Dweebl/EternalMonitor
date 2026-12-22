@@ -8,6 +8,7 @@ struct DisplayView: View {
 
     @State private var showHUD = true
     @State private var canvasSize: CGSize = .zero
+    @State private var canvasSafeArea: EdgeInsets = EdgeInsets()
     @State private var hudDismissTask: Task<Void, Never>?
     @State private var showQualityPopover = false
     @State private var showSettings = false
@@ -133,14 +134,19 @@ struct DisplayView: View {
         .background(
             GeometryReader { proxy in
                 Color.clear
-                    .onAppear { canvasSize = proxy.size }
+                    .onAppear {
+                        canvasSize = proxy.size
+                        canvasSafeArea = proxy.safeAreaInsets
+                    }
                     .onChange(of: proxy.size) { _, newSize in canvasSize = newSize }
+                    .onChange(of: proxy.safeAreaInsets) { _, newInsets in canvasSafeArea = newInsets }
             }
             .allowsHitTesting(false)
         )
         .overlay(alignment: .topLeading) {
             FloatingMenuPill(
                 canvasSize: canvasSize,
+                safeArea: canvasSafeArea,
                 showHUD: showHUD,
                 onToggleHUD: toggleHUD
             )
@@ -633,6 +639,7 @@ struct DisplayView: View {
 /// DisplayView/MetalView or fight a moving local coordinate space.
 private struct FloatingMenuPill: View {
     let canvasSize: CGSize
+    let safeArea: EdgeInsets
     let showHUD: Bool
     let onToggleHUD: () -> Void
 
@@ -642,13 +649,21 @@ private struct FloatingMenuPill: View {
         var translation: CGSize = .zero
     }
 
-    @State private var basePosition = CGPoint(x: 16, y: 20)
+    @AppStorage("floatingMenuPillX") private var savedX: Double = 16
+    @AppStorage("floatingMenuPillY") private var savedY: Double = 20
+    @State private var exceededDragThreshold = false
     @GestureState private var dragState = DragState()
 
+    private var basePosition: CGPoint {
+        CGPoint(x: savedX, y: savedY)
+    }
+
     private func clamped(_ p: CGPoint) -> CGPoint {
-        let maxX = max(8, canvasSize.width > 0 ? canvasSize.width - 52 : 1000)
-        let maxY = max(8, canvasSize.height > 0 ? canvasSize.height - 52 : 1000)
-        return CGPoint(x: min(max(8, p.x), maxX), y: min(max(8, p.y), maxY))
+        let minX = max(8, safeArea.leading + 8)
+        let minY = max(8, safeArea.top + 8)
+        let maxX = max(minX, canvasSize.width > 0 ? canvasSize.width - safeArea.trailing - 52 : 1000)
+        let maxY = max(minY, canvasSize.height > 0 ? canvasSize.height - safeArea.bottom - 52 : 1000)
+        return CGPoint(x: min(max(minX, p.x), maxX), y: min(max(minY, p.y), maxY))
     }
 
     var body: some View {
@@ -684,21 +699,31 @@ private struct FloatingMenuPill: View {
                             state.translation = value.translation
                         }
                     }
+                    .onChanged { value in
+                        if !exceededDragThreshold && hypot(value.translation.width, value.translation.height) > 6 {
+                            exceededDragThreshold = true
+                        }
+                    }
                     .onEnded { value in
-                        let dist = hypot(value.translation.width, value.translation.height)
-                        if dist <= 6 {
+                        let dragged = exceededDragThreshold || hypot(value.translation.width, value.translation.height) > 6
+                        exceededDragThreshold = false
+                        if !dragged {
                             onToggleHUD()
                         } else {
-                            basePosition = clamped(CGPoint(
+                            let next = clamped(CGPoint(
                                 x: basePosition.x + value.translation.width,
                                 y: basePosition.y + value.translation.height
                             ))
+                            savedX = Double(next.x)
+                            savedY = Double(next.y)
                         }
                     }
             )
             .offset(x: livePosition.x, y: livePosition.y)
             .onChange(of: canvasSize) { _, _ in
-                basePosition = clamped(basePosition)
+                let next = clamped(basePosition)
+                savedX = Double(next.x)
+                savedY = Double(next.y)
             }
             .accessibilityElement()
             .accessibilityAddTraits(.isButton)

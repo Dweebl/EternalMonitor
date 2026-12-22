@@ -6,7 +6,7 @@ use super::icons::Icon;
 use super::theme::*;
 use super::widgets::{self, Tone, GAP};
 use super::{
-    value_or_unknown, AnalyzerApp, ClientSnapshot, Copied, StatsSnapshot, StreamState,
+    value_or_unknown, AnalyzerApp, ClientSnapshot, Copied, ScreenMode, StatsSnapshot, StreamState,
     CAPTURE_AUTO_LABEL, CAPTURE_VIRTUAL_LABEL, CAPTURE_VIRTUAL_SENTINEL, ENCODER_AUTO_LABEL,
 };
 use crate::capture::recovery::CaptureBlock;
@@ -28,6 +28,7 @@ impl AnalyzerApp {
         self.feedback_ask_card(ui, client);
         self.status_header(ui, snap, client);
         ui.add_space(GAP - 10.0);
+        let tablet = self.tablet_mode();
         let wide = ui.available_width() >= 640.0;
         if wide {
             ui.columns(2, |cols| {
@@ -36,7 +37,7 @@ impl AnalyzerApp {
                     &mut left[0],
                     &mut right[0],
                     |ui| self.connect_card(ui, snap),
-                    |ui| client_card(ui, client, snap.pipeline_running),
+                    |ui| client_card(ui, client, snap.pipeline_running, tablet),
                 );
             });
         } else {
@@ -47,7 +48,7 @@ impl AnalyzerApp {
             ui.add_space(GAP - 10.0);
             widgets::card().show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                client_card(ui, client, snap.pipeline_running);
+                client_card(ui, client, snap.pipeline_running, tablet);
             });
         }
         ui.add_space(GAP - 10.0);
@@ -102,6 +103,11 @@ impl AnalyzerApp {
                 apple_devices_action(ui, snap.apple_devices_installed);
             });
             ui.add_space(GAP - 10.0);
+        }
+        if self.tablet_mode() {
+            // Display capture, encoder and virtual driver warnings don't
+            // apply to an input-only session.
+            return;
         }
         if snap.using_software_fallback {
             // Choices made while troubleshooting are the usual reason a
@@ -450,6 +456,15 @@ impl AnalyzerApp {
                 "Open EternalMonitor on your iPad and tap this PC, or plug in a USB cable."
                     .to_string(),
             ),
+            StreamState::Streaming if self.tablet_mode() => (
+                trf("Connected to {device}", &[("device", &device)]),
+                format!(
+                    "{}  ·  {}  ·  {}",
+                    client.link_name(),
+                    tr("Graphics tablet"),
+                    tr("Input only")
+                ),
+            ),
             StreamState::Streaming => {
                 let (w, h) = snap.capture_resolution;
                 let mode = if self.settings_capture_display == CAPTURE_VIRTUAL_SENTINEL
@@ -561,7 +576,7 @@ impl AnalyzerApp {
             ui.add_space(12.0);
             self.screen_mode_row(ui, snap.pipeline_running);
 
-            if state == StreamState::Streaming {
+            if state == StreamState::Streaming && !self.tablet_mode() {
                 ui.add_space(12.0);
                 widgets::divider(ui);
                 ui.add_space(14.0);
@@ -603,7 +618,7 @@ impl AnalyzerApp {
             SupervisorCommand::Start | SupervisorCommand::Restart => {
                 let restart = command == SupervisorCommand::Restart;
                 if restart {
-                    self.prepare_stream_restart();
+                    self.restart_pending = false;
                 }
                 self.control
                     .request_pipeline_start(SupervisorCommand::StartFromHeader {
@@ -618,11 +633,12 @@ impl AnalyzerApp {
         }
     }
 
-    /// Mirror or second screen, named as on the iPad. Always above the fold:
+    /// Choose what the iPad does. Always above the fold:
     /// people who never scroll still find it.
     fn screen_mode_row(&mut self, ui: &mut Ui, running: bool) {
         let current = self.settings_capture_display.clone();
-        let mut second = current == CAPTURE_VIRTUAL_SENTINEL;
+        let mut mode = self.screen_mode();
+        let second = mode == ScreenMode::Second;
         let vdd = *self.control.shared.vdd_status.lock();
         let output = (!current.is_empty() && !second)
             .then(|| current.rsplit('\\').next().unwrap_or(&current).to_string());
@@ -636,10 +652,11 @@ impl AnalyzerApp {
             widgets::segmented(
                 ui,
                 "screen-mode",
-                &mut second,
+                &mut mode,
                 &[
-                    (false, tr(CAPTURE_AUTO_LABEL)),
-                    (true, tr(CAPTURE_VIRTUAL_LABEL)),
+                    (ScreenMode::Mirror, tr(CAPTURE_AUTO_LABEL)),
+                    (ScreenMode::Second, tr(CAPTURE_VIRTUAL_LABEL)),
+                    (ScreenMode::Tablet, tr("Graphics tablet")),
                 ],
             );
             if second && vdd == VddStatus::Active {
@@ -650,7 +667,25 @@ impl AnalyzerApp {
                     .clicked();
             }
         });
+        self.set_screen_mode(mode, running);
         ui.add_space(2.0);
+        if mode == ScreenMode::Tablet {
+            widgets::paragraph(
+                ui,
+                muted(tr(
+                    "Draw on the iPad and watch this display. Video and audio are off.",
+                )),
+            );
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.label(strong(tr("Map to")));
+                self.display_picker(ui, 236.0);
+                if widgets::icon_button(ui, Icon::Refresh, tr("Refresh displays")).clicked() {
+                    self.refresh_outputs();
+                }
+            });
+            return;
+        }
         let windows_10 = crate::capture::second_screen::windows_unsupported(&self.control.shared);
         ui.add(
             egui::Label::new(muted(screen_mode_text(
@@ -664,9 +699,6 @@ impl AnalyzerApp {
         );
         if arrange {
             super::open_display_settings();
-        }
-        if second != (current == CAPTURE_VIRTUAL_SENTINEL) {
-            self.set_second_screen(second, running);
         }
     }
 
@@ -753,6 +785,20 @@ impl AnalyzerApp {
             let response = ui.label(muted(note));
             widgets::automation_id(&response, note);
         }
+        ui.add_space(4.0);
+        if widgets::button(
+            ui,
+            Tone::Secondary,
+            Some(Icon::Activity),
+            tr("Check connection"),
+        )
+        .clicked()
+        {
+            self.connection_check = Some(super::connection_check::Check::start(
+                snap,
+                &self.control.shared.listen_on.lock(),
+            ));
+        }
         if copy && online {
             self.copy(ui.ctx(), Copied::Address, snap.listen_addr.clone());
         }
@@ -806,13 +852,19 @@ impl AnalyzerApp {
                 snap.apple_devices_installed,
             );
             let usb_color = if usb.available { ACCENT } else { TEXT_MUTED };
-            let (usb_text, usb_badge) = (usb.text, usb.badge);
+            let usb_text =
+                if self.tablet_mode() && snap.usb_link_state == "Connected" && usb.available {
+                    tr("Your iPad is connected by cable.")
+                } else {
+                    &usb.text
+                };
+            let usb_badge = usb.badge;
             widgets::icon_row(
                 ui,
                 Icon::Plug,
                 usb_color,
                 tr("USB connection"),
-                &usb_text,
+                usb_text,
                 if snap.usb_service_reachable {
                     110.0
                 } else {
@@ -826,6 +878,9 @@ impl AnalyzerApp {
                     }
                 },
             );
+            if self.tablet_mode() {
+                return;
+            }
             widgets::divider(ui);
 
             // Audio
@@ -855,10 +910,20 @@ impl AnalyzerApp {
 
     /// Mirror / extend / specific monitor. Shared with Settings.
     pub(super) fn display_picker(&mut self, ui: &mut Ui, width: f32) {
-        let outputs = self.available_outputs.clone();
-        let current = self.settings_capture_display.clone();
+        let tablet = self.tablet_mode();
+        let automatic = if tablet {
+            tr("Main display")
+        } else {
+            tr(CAPTURE_AUTO_LABEL)
+        };
+        let mut outputs = self.available_outputs.clone();
+        if tablet {
+            let managed = self.control.shared.vdd_output.lock();
+            outputs.retain(|o| Some(&o.device_name) != managed.as_ref());
+        }
+        let current = self.chosen_display().to_string();
         let selected_text = if current.is_empty() {
-            tr(CAPTURE_AUTO_LABEL).to_string()
+            automatic.to_string()
         } else if current == CAPTURE_VIRTUAL_SENTINEL {
             tr(CAPTURE_VIRTUAL_LABEL).to_string()
         } else if let Some(o) = outputs.iter().find(|o| o.device_name == current) {
@@ -874,19 +939,21 @@ impl AnalyzerApp {
             ui,
             |ui| {
                 ui.set_min_width(width);
-                let auto = ui.selectable_label(choice.is_empty(), tr(CAPTURE_AUTO_LABEL));
-                widgets::automation_id(&auto, tr(CAPTURE_AUTO_LABEL));
+                let auto = ui.selectable_label(choice.is_empty(), automatic);
+                widgets::automation_id(&auto, automatic);
                 if auto.clicked() {
                     choice = String::new();
                 }
-                // Managed virtual display — created on demand, removed when not in use.
-                let virtual_display = ui.selectable_label(
-                    choice == CAPTURE_VIRTUAL_SENTINEL,
-                    tr(CAPTURE_VIRTUAL_LABEL),
-                );
-                widgets::automation_id(&virtual_display, tr(CAPTURE_VIRTUAL_LABEL));
-                if virtual_display.clicked() {
-                    choice = CAPTURE_VIRTUAL_SENTINEL.to_string();
+                if !tablet {
+                    // Managed virtual display — created on demand, removed when not in use.
+                    let virtual_display = ui.selectable_label(
+                        choice == CAPTURE_VIRTUAL_SENTINEL,
+                        tr(CAPTURE_VIRTUAL_LABEL),
+                    );
+                    widgets::automation_id(&virtual_display, tr(CAPTURE_VIRTUAL_LABEL));
+                    if virtual_display.clicked() {
+                        choice = CAPTURE_VIRTUAL_SENTINEL.to_string();
+                    }
                 }
                 if !outputs.is_empty() {
                     ui.separator();
@@ -903,7 +970,11 @@ impl AnalyzerApp {
         );
         widgets::name_combo(ui, &combo.response, &selected_text);
         if choice != current {
-            self.set_capture_display(choice);
+            if tablet {
+                self.set_tablet_display(choice);
+            } else {
+                self.set_capture_display(choice);
+            }
         }
     }
 }
@@ -1062,7 +1133,7 @@ fn the_stream_header_has_no_buttons_during_a_start_attempt() {
             restart: command == Restart,
             attempt: stats.lock().stream_start_attempt,
         };
-        let effect = machine.on_queued_command(request, &stats);
+        let effect = machine.on_queued_command(request, &stats, || ());
         assert!(matches!(effect, Effect::Start | Effect::Restart));
         finish_pipeline_effect(&effect, &machine.state, &shared, &stats, &mut None, 1);
 
@@ -1081,9 +1152,12 @@ fn the_stream_header_has_no_buttons_during_a_start_attempt() {
             machine.wait_for_port(now);
         }
         // A command from the previous header may still be in the FIFO.
-        assert_eq!(machine.on_queued_command(request, &stats), Effect::None);
         assert_eq!(
-            machine.on_queued_command(Stop, &stats),
+            machine.on_queued_command(request, &stats, || ()),
+            Effect::None
+        );
+        assert_eq!(
+            machine.on_queued_command(Stop, &stats, || ()),
             Effect::StopPipeline
         );
         assert_eq!(machine.state, SupervisorState::Stopped);
@@ -1210,7 +1284,7 @@ pub(super) const WINDOWS_10_NOTE: &str =
     "Second screen needs Windows 11, so the iPad shows your main screen instead.";
 pub(super) const SECOND_SCREEN_FAILED_TITLE: &str =
     "The second screen couldn't start, so your main screen is mirrored";
-const INSTALLER_URL: &str = "https://eternalmonitor.dev/download.html";
+pub(super) const INSTALLER_URL: &str = "https://eternalmonitor.dev/download.html";
 
 /// Debug builds only, for screenshots: `ETERNAL_SIMULATE_PROBLEM` names one
 /// problem for the Stream page to show without it happening.
@@ -1629,7 +1703,7 @@ fn value_block(ui: &mut Ui, label: &str, value: &str, controls: impl FnOnce(&mut
     });
 }
 
-fn client_card(ui: &mut Ui, client: &ClientSnapshot, streaming: bool) {
+fn client_card(ui: &mut Ui, client: &ClientSnapshot, streaming: bool, tablet: bool) {
     let link = client.link_name();
     widgets::card_header(ui, tr("Connected iPad"), |ui| {
         if client.info.is_some() {
@@ -1676,6 +1750,20 @@ fn client_card(ui: &mut Ui, client: &ClientSnapshot, streaming: bool) {
         ui.label(muted("Waiting for the first measurements from the iPad."));
         return;
     };
+    if tablet {
+        widgets::stat_line(
+            ui,
+            tr("Round-trip time"),
+            &format!("{:.1} ms", f64::from(r.rtt_ms_x10) / 10.0),
+        );
+        widgets::paragraph(
+            ui,
+            muted(tr(
+                "Adjust the active area or blank the screen on your iPad.",
+            )),
+        );
+        return;
+    }
     let total = f64::from(r.frags_received) + f64::from(r.frags_repaired) + f64::from(r.frags_lost);
     let percent = |part: u32| {
         if total > 0.0 {
@@ -1724,7 +1812,7 @@ pub(super) struct UsbSummary {
 }
 
 /// Opens Apple Devices when it is installed, otherwise links to its Store page.
-fn apple_devices_action(ui: &mut Ui, installed: bool) {
+pub(super) fn apple_devices_action(ui: &mut Ui, installed: bool) {
     if installed {
         if widgets::button(ui, Tone::Primary, None, tr("Open Apple Devices")).clicked() {
             crate::transport::apple_usb::open_apple_devices();
@@ -1774,7 +1862,7 @@ pub(super) fn firewall_fix_offered(report: Option<&crate::firewall::Report>) -> 
 }
 
 /// Runs the fix; it asks Windows for administrator rights once.
-fn firewall_fix_action(ui: &mut Ui, progress: crate::firewall_fix::Progress, port: u16) {
+pub(super) fn firewall_fix_action(ui: &mut Ui, progress: crate::firewall_fix::Progress, port: u16) {
     let running = progress == crate::firewall_fix::Progress::Running;
     let clicked = ui
         .add_enabled_ui(!running, |ui| {
@@ -1870,7 +1958,8 @@ pub(super) fn usb_summary(
             "Connected",
         ),
         "Waiting for the iPad app" => (
-            "iPad plugged in. Open EternalMonitor on it to connect.".to_string(),
+            "iPad plugged in. Open EternalMonitor on it. If USB is paused, tap Connect USB."
+                .to_string(),
             "Ready",
         ),
         "Waiting for an iPad" => (

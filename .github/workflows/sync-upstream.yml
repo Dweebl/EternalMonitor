@@ -12,13 +12,13 @@ jobs:
   sync-upstream:
     runs-on: ubuntu-latest
     outputs:
-      changed: ${{ steps.rebase.outputs.changed }}
+      changed: ${{ steps.merge.outputs.changed }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
-          token: ${{ secrets.GITHUB_TOKEN }}
+          token: ${{ secrets.SYNC_PAT || secrets.GITHUB_TOKEN }}
 
       - name: Configure git
         run: |
@@ -34,23 +34,26 @@ jobs:
       - name: Fast-forward origin/main
         run: |
           git checkout -B main origin/main
-          git merge --ff-only upstream/main
-          git push origin main
+          if git merge --ff-only upstream/main; then
+            git push origin main || echo "WARN: could not push main (check SYNC_PAT if workflow files changed)"
+          else
+            echo "WARN: origin/main could not fast-forward cleanly"
+          fi
 
-      - name: Rebase feat/native-windows-touch onto upstream/main
-        id: rebase
+      - name: Merge upstream/main into feat/native-windows-touch
+        id: merge
         run: |
           git checkout -B feat/native-windows-touch origin/feat/native-windows-touch
           BEFORE=$(git rev-parse HEAD)
-          if ! git rebase upstream/main; then
-            echo "Rebase conflict detected; aborting cleanly."
-            git rebase --abort
+          if ! git merge --no-edit upstream/main; then
+            echo "Merge conflict detected; aborting cleanly."
+            git merge --abort
             exit 1
           fi
           AFTER=$(git rev-parse HEAD)
           if [ "$BEFORE" != "$AFTER" ]; then
             echo "changed=true" >> "$GITHUB_OUTPUT"
-            git push origin feat/native-windows-touch --force-with-lease
+            git push origin feat/native-windows-touch
           else
             echo "changed=false" >> "$GITHUB_OUTPUT"
           fi

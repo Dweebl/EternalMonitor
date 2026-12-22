@@ -61,7 +61,8 @@ pub enum PacketType {
     /// Host → client pointer position and visibility, as for `PointerShape`.
     PointerState = 0x1D,
     InputEvent = 0x20,
-    TouchFrame = 0x21,
+    /// Fork-private packet type: native Windows multi-touch frame (0x60..0x6F range).
+    TouchFrame = 0x61,
     /// Client → host: prove you are the PC this iPad paired with (0.3.5+).
     Identify = 0x1A,
     /// Host → client: the answer to [`PacketType::Identify`].
@@ -89,7 +90,7 @@ impl PacketType {
             0x1C => Self::PointerShape,
             0x1D => Self::PointerState,
             0x20 => Self::InputEvent,
-            0x21 => Self::TouchFrame,
+            0x61 => Self::TouchFrame,
             0x1A => Self::Identify,
             0x1B => Self::Identity,
             0x7F => Self::Error,

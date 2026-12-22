@@ -42,6 +42,15 @@ pub struct SharedControl {
     /// Which display output the capture loop should duplicate, applied on next pipeline
     /// restart. `PrimaryAuto` mirrors the primary monitor (today's behavior).
     pub capture_target: Arc<Mutex<CaptureTarget>>,
+    /// The UI can request a switch, but only a new generation can change
+    /// the kind of session this transport accepts.
+    pub tablet_requested: Arc<AtomicBool>,
+    /// The display a graphics tablet maps to. Apart from `capture_target`:
+    /// choosing where to draw must not change which screen is shared.
+    pub tablet_target: Arc<Mutex<CaptureTarget>>,
+    /// Numbers each mapping the tablet gets, across stream restarts.
+    pub(crate) tablet_mapping: Arc<AtomicU32>,
+    pub(crate) tablet_mode: bool,
     /// Live status of the managed virtual extended display, surfaced in the GUI so a tester
     /// can see when an Extended-display request silently fell back to the primary monitor.
     pub vdd_status: Arc<Mutex<VddStatus>>,
@@ -110,6 +119,9 @@ pub struct SharedControl {
     /// Wakes the transport to send a goodbye the PC going down left, and
     /// counts the goodbyes it sent (`crate::power`).
     pub power: Arc<crate::power::Signal>,
+    /// The links of browsers viewing this PC (`transport::browser`).
+    #[cfg(feature = "browser-viewer")]
+    pub browsers: Arc<crate::transport::browser::BrowserLinks>,
     /// Desktop-space rectangle of the output currently being captured, set by
     /// the capture stage at (re)init. The input relay maps the client's
     /// normalized touch coordinates onto this rect. `None` until the first
@@ -222,6 +234,10 @@ impl SharedControl {
             encoder_override: Arc::new(Mutex::new(None)),
             wake_adapter: Arc::new(Mutex::new(None)),
             capture_target: Arc::new(Mutex::new(CaptureTarget::PrimaryAuto)),
+            tablet_requested: Arc::new(AtomicBool::new(false)),
+            tablet_target: Arc::new(Mutex::new(CaptureTarget::PrimaryAuto)),
+            tablet_mapping: Arc::new(AtomicU32::new(0)),
+            tablet_mode: false,
             vdd_status: Arc::new(Mutex::new(VddStatus::Inactive)),
             vdd_problem: Arc::new(Mutex::new(None)),
             capture_block: Arc::new(Mutex::new(None)),
@@ -245,6 +261,8 @@ impl SharedControl {
             hb_encode_frame_ms: Arc::new(AtomicU64::new(0)),
             transport_beat: Default::default(),
             power: Default::default(),
+            #[cfg(feature = "browser-viewer")]
+            browsers: Default::default(),
             capture_geometry: Arc::new(Mutex::new(None)),
             input: Arc::default(),
             hevc_enabled: Arc::new(AtomicBool::new(false)),
@@ -268,6 +286,13 @@ impl SharedControl {
             self.target_fps.load(Ordering::SeqCst),
             self.client_preferred_fps.load(Ordering::SeqCst),
         )
+    }
+
+    /// Second screen is the chosen mode. `capture_target` alone doesn't say
+    /// so: it keeps the last streaming choice while the iPad is a tablet.
+    pub(crate) fn second_screen_chosen(&self) -> bool {
+        *self.capture_target.lock() == CaptureTarget::VirtualExtended
+            && !self.tablet_requested.load(Ordering::SeqCst)
     }
 
     /// Is a client actually watching? Protocol v2 makes the session the only
@@ -471,16 +496,17 @@ mod tests {
                 !shared.client_draws_pointer(),
                 "not before it holds the image"
             );
-            shared
-                .pointer
-                .set_shape(crate::capture::pointer::PointerImage {
+            shared.pointer.set_shape(
+                crate::supervisor::Publisher::live(&shared),
+                crate::capture::pointer::PointerImage {
                     source_type: 2,
                     flags: 0,
                     width: 1,
                     height: 1,
                     hot: (0, 0),
                     bytes: vec![nonce as u8; 4],
-                });
+                },
+            );
             let current = shared.pointer.latest().0.unwrap().id;
             shared.note_pointer_report(current + 1);
             assert!(!shared.client_draws_pointer(), "another image");

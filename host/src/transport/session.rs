@@ -13,8 +13,8 @@ use super::link::{LinkId, PeerId};
 use eternal_wire::v2::control::{
     ByeReason, ControlHeader, ControlMessage, FailedReason, HelloAck, HelloStatus, InputEvent,
     KeyframeRequest, Nack, ReceiverReport, StreamConfig, FEATURE_MEDIA_SIZE, FEATURE_POWER_BYE,
-    FEATURE_STANDBY_STATUS, FEATURE_SUPPORTS_NACK, FEATURE_WANTS_INPUT, HOSTCAP_KEYFRAME_PER_LOSS,
-    HOSTCAP_MEDIA_SIZE, HOSTCAP_NACK, MIN_MEDIA_DGRAM,
+    FEATURE_STANDBY_STATUS, FEATURE_SUPPORTS_NACK, FEATURE_TABLET, FEATURE_WANTS_INPUT,
+    HOSTCAP_KEYFRAME_PER_LOSS, HOSTCAP_MEDIA_SIZE, HOSTCAP_NACK, HOSTCAP_TABLET, MIN_MEDIA_DGRAM,
 };
 use tracing::{info, warn};
 
@@ -164,7 +164,8 @@ pub struct Actions {
     /// The media target changed (new session or takeover): update
     /// `SharedControl::target_addr` and reset connection stats.
     pub new_target: Option<PeerId>,
-    /// The current session learned its local reply address.
+    /// The current session learned its local reply address, or its client
+    /// moved to another one.
     pub(super) updated_route: Option<PeerId>,
     /// Ask the encoder for an IDR (new/superseded session, keyframe request,
     /// a client heard again after a hold).
@@ -297,6 +298,9 @@ impl PowerDown {
 /// How far a session got and how it ended, for its support summary.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionEnd {
+    /// This session intentionally had no picture, even if a mode change
+    /// has already selected another display for the next connection.
+    pub tablet: bool,
     /// `None` for a HELLO2 the host turned down.
     pub session_id: Option<u32>,
     /// The nonce of the client's HELLO2, which its own summary also names.
@@ -348,10 +352,15 @@ pub struct ClientInfo {
 
 struct ActiveSession {
     session_id: u32,
+    tablet: bool,
     accepted_hello: eternal_wire::v2::control::Hello2,
     ack: Vec<u8>,
     auth_token: [u8; 16],
     peer: PeerId,
+    /// The host address a repeat of the accepted HELLO2 arrived on, when it
+    /// isn't the session's. A repeat carries no session id, so the next
+    /// packet that does decides (see [`ActiveSession::learn_local_ip`]).
+    offered_ip: Option<std::net::Ipv4Addr>,
     info: ClientInfo,
     liveness_deadline: Instant,
     /// When the client was last heard, and what it sent.
@@ -392,7 +401,8 @@ struct ActiveSession {
     /// The msg_seq of input packets taken in this session.
     input_seqs: SeqWindow,
     /// Something of this session came back from the client after its
-    /// HELLO2. Always for USB, where the PC dials the iPad on the cable.
+    /// HELLO2. Always for USB, where the PC dials the iPad on the cable, and
+    /// for a browser, whose link opens once it is connected.
     answered: bool,
     /// Media bytes sent before it answered (see [`UNANSWERED_MEDIA_BUDGET`]).
     unanswered_sent: usize,
@@ -539,6 +549,9 @@ pub trait ConfigSource {
     }
 
     fn stream_config(&self) -> StreamConfig;
+    fn tablet_mode(&self) -> bool {
+        false
+    }
     fn stream_epoch(&self) -> u32 {
         self.stream_config().stream_epoch
     }
@@ -684,6 +697,9 @@ impl Session {
         else {
             return true;
         };
+        if session.tablet {
+            return false;
+        }
         if session.answered {
             session.frames_sent = session.frames_sent.saturating_add(1);
             session.restart_held_since = None;
@@ -1254,7 +1270,7 @@ impl Session {
             {
                 // Exact replay of an accepted handshake. In particular, losing the
                 // first code-based ACK must not require the now-rotated code.
-                let updated_route = session.learn_local_ip(source);
+                let updated_route = session.offer_local_ip(source);
                 source.local_ip = source.local_ip.or(session.peer.local_ip);
                 if let Some(Closed::NotStreaming(state)) = closed {
                     drop(pairing);
@@ -1286,6 +1302,22 @@ impl Session {
         if let Some(Closed::NotStreaming(state)) = closed {
             drop(pairing);
             return self.answer_not_streaming(source, state, &hello, hello_len, config, now);
+        }
+
+        // Check after authorization but before consuming a pairing code or
+        // replacing a live session. A legacy iPad would wait for video forever.
+        let tablet = config.tablet_mode();
+        if tablet {
+            let status = if hello.feature_caps & FEATURE_TABLET == 0 {
+                Some(HelloStatus::VersionUnsupported)
+            } else if hello.feature_caps & FEATURE_WANTS_INPUT == 0 {
+                Some(HelloStatus::TabletNeedsInput)
+            } else {
+                None
+            };
+            if let Some(status) = status {
+                return self.refuse(source, status, &hello, hello_len, config, now);
+            }
         }
 
         if let Some(session) = self.active.as_ref() {
@@ -1348,7 +1380,10 @@ impl Session {
             }
             _ => inherited,
         };
-        crate::telemetry::note_client_device(&hello.device_name);
+        // A browser's is not its owner's to choose.
+        if !matches!(source.link, LinkId::Browser { .. }) {
+            crate::telemetry::note_client_device(&hello.device_name);
+        }
         info!(
             peer = %source,
             session_id,
@@ -1359,14 +1394,17 @@ impl Session {
             preferred_fps = hello.preferred_fps,
             decoder_caps = hello.decoder_caps,
             feature_caps = hello.feature_caps,
+            tablet,
             "Client session established"
         );
         self.active = Some(ActiveSession {
             session_id,
+            tablet,
             accepted_hello: hello.clone(),
             ack: Vec::new(),
             auth_token: grant.token,
             peer: source,
+            offered_ip: None,
             info: ClientInfo {
                 device_name: hello.device_name.clone(),
                 device_id: hello.device_id,
@@ -1374,7 +1412,18 @@ impl Session {
                 refresh_hz: hello.refresh_hz,
                 preferred_fps: hello.preferred_fps,
                 decoder_caps: hello.decoder_caps,
-                feature_caps: hello.feature_caps,
+                // Keep the full HELLO above for duplicate ACKs. Media lanes
+                // (including the independent mouse pointer) stay closed.
+                feature_caps: if tablet {
+                    hello.feature_caps
+                        & (FEATURE_TABLET
+                            | FEATURE_WANTS_INPUT
+                            | FEATURE_POWER_BYE
+                            | FEATURE_STANDBY_STATUS
+                            | eternal_wire::v2::control::FEATURE_CHECKS_UPDATES)
+                } else {
+                    hello.feature_caps
+                },
                 connected_at: now,
             },
             liveness_deadline: now + LIVENESS_TIMEOUT,
@@ -1421,7 +1470,7 @@ impl Session {
         session.ack = ack.clone();
         actions.replies.push((source, ack));
         actions.new_target = Some(session.media_target());
-        actions.force_idr = true;
+        actions.force_idr = !tablet;
         actions
     }
 
@@ -1440,6 +1489,8 @@ impl Session {
             // in either order. Retain the display until the same device takes
             // over, with a short deadline if the new link never handshakes.
             session.awaiting_takeover = true;
+            // Nothing more comes from this link: let go of a held drag now.
+            actions.release_input = true;
             session.liveness_deadline = now + USB_TAKEOVER_TIMEOUT;
             session.bye = Some(reason);
             info!(peer = %source, "Awaiting USB takeover after WiFi goodbye");
@@ -1508,8 +1559,8 @@ impl Session {
             session.frames_received |= report.frames_complete > 0;
             session.frags_received |= report.frags_received > 0;
             actions.report = Some(report);
-            // ABR only closes the Wi-Fi interval on a current-epoch report.
-            if session.peer.link != LinkId::Udp || report.stream_epoch == config.stream_epoch() {
+            // ABR only closes a network's interval on a current-epoch report.
+            if session.peer.link.is_usb() || report.stream_epoch == config.stream_epoch() {
                 actions.frames_sent_since_report = session
                     .frames_sent
                     .saturating_sub(session.frames_sent_at_report);
@@ -1607,6 +1658,10 @@ impl Session {
     pub fn transport_resumed(&mut self, now: Instant, stopping: bool) -> bool {
         if let Some(session) = self.active.as_mut() {
             session.liveness_deadline = session.liveness_deadline.max(now + LIVENESS_TIMEOUT);
+            // No first frame will arrive to clear the restart hold.
+            if session.tablet && !stopping {
+                session.restart_held_since = None;
+            }
         }
         if stopping {
             return false;
@@ -1641,7 +1696,9 @@ impl Session {
 
         let revoked = config.pairing().is_some_and(|state| {
             let state = state.lock();
-            state.required && session.auth_token != state.token()
+            // A browser's view needs pairing to stay on, too.
+            let paired = state.required || matches!(session.peer.link, LinkId::Browser { .. });
+            paired && session.auth_token != state.ack_token()
         });
         if revoked {
             info!(peer = %session.peer, "Pairing credentials changed — reconnect required");
@@ -1963,6 +2020,7 @@ impl Session {
         Actions {
             replies,
             ended: summarized.then_some(SessionEnd {
+                tablet: config.tablet_mode(),
                 session_id: None,
                 client_nonce: hello.client_nonce,
                 link: source.link,
@@ -2063,16 +2121,27 @@ impl Session {
             stream_config: self.negotiated_config(config),
             host_name: config.host_name(),
             auth_token,
-            host_caps: HOSTCAP_NACK
-                | HOSTCAP_KEYFRAME_PER_LOSS
-                | config.host_caps()
-                | if media_size { HOSTCAP_MEDIA_SIZE } else { 0 },
+            host_caps: if config.tablet_mode() {
+                if status == HelloStatus::Ok {
+                    config.host_caps() | HOSTCAP_TABLET
+                } else {
+                    0
+                }
+            } else {
+                HOSTCAP_NACK
+                    | HOSTCAP_KEYFRAME_PER_LOSS
+                    | config.host_caps()
+                    | if media_size { HOSTCAP_MEDIA_SIZE } else { 0 }
+            },
             reason: reason.to_string(),
         }
     }
 
     fn negotiated_config(&self, source: &impl ConfigSource) -> StreamConfig {
         let mut config = source.stream_config();
+        if source.tablet_mode() {
+            return config;
+        }
         let preference = self
             .active
             .as_ref()
@@ -2230,6 +2299,7 @@ impl ActiveSession {
     fn end(&self, reason: EndReason, now: Instant) -> SessionEnd {
         let start = self.info.connected_at;
         SessionEnd {
+            tablet: self.tablet,
             session_id: Some(self.session_id),
             client_nonce: self.accepted_hello.client_nonce,
             link: self.peer.link,
@@ -2253,12 +2323,33 @@ impl ActiveSession {
         }
     }
 
-    fn learn_local_ip(&mut self, source: PeerId) -> Option<PeerId> {
+    /// A repeat of the accepted HELLO2 arrived: the client missed the ACK and
+    /// may be trying another of the PC's addresses. The first address known
+    /// is taken at once. Another one only waits for the client to prove
+    /// itself there.
+    fn offer_local_ip(&mut self, source: PeerId) -> Option<PeerId> {
         if self.peer.local_ip.is_none() {
-            self.peer.local_ip = Some(source.local_ip?);
-            return Some(self.media_target());
+            return self.move_to_local_ip(source.local_ip?);
+        }
+        self.offered_ip = source.local_ip.filter(|_| source != self.peer);
+        None
+    }
+
+    /// A packet with the session's id arrived from its client. It settles
+    /// where an offered address leaves the session.
+    fn learn_local_ip(&mut self, source: PeerId) -> Option<PeerId> {
+        let local_ip = source.local_ip?;
+        let offered = self.offered_ip.take() == Some(local_ip);
+        if offered || self.peer.local_ip.is_none() {
+            return self.move_to_local_ip(local_ip);
         }
         None
+    }
+
+    /// Answers and media leave from `local_ip` from now on.
+    fn move_to_local_ip(&mut self, local_ip: std::net::Ipv4Addr) -> Option<PeerId> {
+        self.peer.local_ip = Some(local_ip);
+        Some(self.media_target())
     }
 
     fn media_target(&self) -> PeerId {
@@ -2466,6 +2557,7 @@ mod tests {
             now,
         );
         assert!(!bye.client_lost);
+        assert!(bye.release_input, "a drag held over Wi-Fi ends with it");
         assert_eq!(session.peer(), Some(wifi));
         let later = now + USB_TAKEOVER_TIMEOUT / 2;
         let foreign = session.handle_control(usb, 0, identified_hello(2, 88), &TestConfig, later);
@@ -2621,6 +2713,139 @@ mod tests {
                 .tick(&TestConfig, false, now + Duration::from_secs(4))
                 .client_lost
         );
+    }
+
+    fn tablet_config(
+        shared: &crate::control::SharedControl,
+    ) -> crate::transport::SharedConfigSource<'_> {
+        crate::transport::SharedConfigSource {
+            shared,
+            stream_epoch: 11,
+            pen_available: true,
+            listen: SocketAddr::from(([127, 0, 0, 1], 9876)),
+        }
+    }
+
+    #[test]
+    fn tablet_keeps_pairing_and_requires_both_capability_and_input_consent() {
+        let mut shared = crate::control::SharedControl::new(9876, 1_000_000);
+        shared.tablet_mode = true;
+        *shared.pairing.lock() = crate::pairing::Pairing::new(true, [7; 16]).unwrap();
+        let config = tablet_config(&shared);
+        let peer = addr([192, 0, 2, 1], 50000);
+        let mut session = Session::new(10);
+        let now = Instant::now();
+        let mut hello = pair_hello(1);
+        let mut send =
+            |hello| session.handle_control(peer, 0, ControlMessage::Hello2(hello), &config, now);
+        assert_eq!(
+            pair_ack(&send(hello.clone())).status,
+            HelloStatus::Unauthorized
+        );
+        hello.pairing_code = shared.pairing.lock().code();
+        for (caps, expected) in [
+            (FEATURE_WANTS_INPUT, HelloStatus::VersionUnsupported),
+            (FEATURE_TABLET, HelloStatus::TabletNeedsInput),
+        ] {
+            hello.client_nonce += 1;
+            hello.feature_caps = caps;
+            let rejected = send(hello.clone());
+            let ack = pair_ack(&rejected);
+            assert_eq!(ack.status, expected);
+            assert_eq!(ack.auth_token, [0; 16]);
+            assert_eq!(ack.host_caps, 0);
+            assert!(rejected.new_target.is_none());
+            assert_eq!(shared.pairing.lock().code(), hello.pairing_code);
+        }
+        hello.client_nonce += 1;
+        hello.feature_caps = FEATURE_TABLET | FEATURE_WANTS_INPUT;
+        let accepted = send(hello.clone());
+        assert_eq!(pair_ack(&accepted).auth_token, [7; 16]);
+        assert_ne!(shared.pairing.lock().code(), hello.pairing_code);
+        assert_eq!(send(hello).replies, accepted.replies);
+    }
+
+    #[test]
+    fn tablet_has_no_media_and_remains_live_on_reports_after_restart() {
+        use eternal_wire::v2::control::{
+            parse_control, FEATURE_DRAWS_POINTER, FEATURE_WANTS_AUDIO, HOSTCAP_PEN, HOSTCAP_USB,
+        };
+        for peer in [addr([192, 0, 2, 1], 50000), PeerId::usb(17)] {
+            let mut shared = crate::control::SharedControl::new(9876, 1_000_000);
+            shared.tablet_mode = true;
+            shared.pairing.lock().required = false;
+            *shared.capture_geometry.lock() = Some(crate::input::CaptureGeometry {
+                left: -1920,
+                top: 0,
+                width: 1920,
+                height: 1080,
+            });
+            shared
+                .tablet_mapping
+                .store(4, std::sync::atomic::Ordering::SeqCst);
+            let config = tablet_config(&shared);
+            let mut session = Session::new(10);
+            let mut now = Instant::now();
+            let mut hello = pair_hello(1);
+            hello.preferred_fps = 120;
+            hello.feature_caps = FEATURE_TABLET
+                | FEATURE_WANTS_INPUT
+                | FEATURE_WANTS_AUDIO
+                | FEATURE_SUPPORTS_NACK
+                | FEATURE_MEDIA_SIZE
+                | FEATURE_DRAWS_POINTER
+                | FEATURE_STANDBY_STATUS;
+            let accepted =
+                session.handle_control(peer, 0, ControlMessage::Hello2(hello), &config, now);
+            let ack = pair_ack(&accepted);
+            assert_eq!(ack.status, HelloStatus::Ok);
+            assert_eq!(ack.host_caps & !HOSTCAP_USB, HOSTCAP_TABLET | HOSTCAP_PEN);
+            // With no stream, the epoch numbers the mapping.
+            assert_eq!(
+                ack.stream_config,
+                StreamConfig {
+                    stream_epoch: 4,
+                    width: 1920,
+                    height: 1080,
+                    ..Default::default()
+                }
+            );
+            assert!(!accepted.force_idr);
+            let id = ack.session_id;
+            let relayed = session.handle_control(peer, id, input_event(1), &config, now);
+            assert!(relayed.input.is_some());
+            assert!(!session.may_send_media(id, 100, now));
+            assert_eq!(session.audio_session_id(), None);
+            assert_eq!(session.pointer_session_id(), None);
+            assert!(!session.client_supports_nack());
+            session.set_not_streaming(Some(NotStreaming::Restarting));
+            session.restart_tick(&config, now);
+            session.set_not_streaming(None);
+            session.transport_resumed(now, false);
+            *shared.capture_geometry.lock() = None;
+            for _ in 0..=RESTART_HOLD_LIMIT.as_secs() {
+                now += Duration::from_secs(1);
+                session.handle_control(peer, id, report(0), &config, now);
+                let tick = session.tick(&config, true, now);
+                let (_, ControlMessage::Heartbeat(heartbeat)) =
+                    parse_control(&tick.replies[0].1).unwrap()
+                else {
+                    panic!("expected tablet heartbeat")
+                };
+                assert_eq!(
+                    heartbeat.stream_config,
+                    StreamConfig {
+                        stream_epoch: 4,
+                        ..Default::default()
+                    }
+                );
+                assert_eq!(heartbeat.frames_sent, None);
+                assert_eq!(heartbeat.notice, 0);
+            }
+            let lost = session.tick(&config, false, now + LIVENESS_TIMEOUT);
+            assert!(lost.client_lost);
+            assert!(ended(&lost).tablet);
+        }
     }
 
     #[test]
@@ -2934,6 +3159,56 @@ mod tests {
                 .frames_sent_since_report
         };
         assert_eq!([3, 0, 2].map(send_then_report), [3, 0, 2]);
+    }
+
+    /// A browser is a client like any other: one at a time, first come first
+    /// served, and its own reconnect takes over. Its reports count as a
+    /// network's, by stream epoch.
+    #[test]
+    fn a_browser_takes_its_turn_with_ipads() {
+        let mut session = Session::new(1234);
+        let now = Instant::now();
+        let ipad = addr([10, 0, 0, 5], 50000);
+        let browser = PeerId::browser(1);
+        assert_ne!(browser, PeerId::browser(2));
+        assert_eq!(
+            (browser.addr, browser.to_string()),
+            (None, "browser 1".into())
+        );
+
+        let first = session.handle_control(browser, 0, identified_hello(1, 7), &TestConfig, now);
+        assert_eq!(first.new_target, Some(browser));
+        let id = session.session_id().unwrap();
+        // Nothing holds back its first picture: the link opened connected.
+        assert!(session.may_send_media(id, UNANSWERED_MEDIA_BUDGET + 1, now));
+        let turned_away = session.handle_control(ipad, 0, identified_hello(2, 8), &TestConfig, now);
+        assert_eq!(
+            parse_ack(&turned_away.replies[0].1).status,
+            HelloStatus::Busy
+        );
+        let report = |stream_epoch| {
+            ControlMessage::ReceiverReport(ReceiverReport {
+                stream_epoch,
+                ..ReceiverReport::default()
+            })
+        };
+        let epoch = TestConfig.stream_epoch();
+        let old = session.handle_control(browser, id, report(epoch - 1), &TestConfig, now);
+        assert_eq!(old.frames_sent_since_report, 0);
+        let current = session.handle_control(browser, id, report(epoch), &TestConfig, now);
+        assert_eq!(current.frames_sent_since_report, 1);
+
+        let again = PeerId::browser(2);
+        let reloaded = session.handle_control(again, 0, identified_hello(3, 7), &TestConfig, now);
+        assert_eq!(reloaded.new_target, Some(again));
+        assert_eq!(
+            reloaded.ended.map(|end| (end.link, end.reason)),
+            Some((browser.link, EndReason::Superseded))
+        );
+        assert!(!session.link_lost(browser.link).client_lost, "long gone");
+        assert!(session.link_lost(again.link).client_lost);
+        let ipads_turn = session.handle_control(ipad, 0, identified_hello(4, 8), &TestConfig, now);
+        assert_eq!(ipads_turn.new_target, Some(ipad));
     }
 
     #[test]
@@ -4266,6 +4541,92 @@ mod tests {
         assert_eq!(session.peer(), Some(routed));
     }
 
+    /// The ACK got lost and the client repeats its HELLO2 to another address
+    /// of the PC. The picture follows once a packet with the session's id
+    /// arrives there, not before.
+    #[test]
+    fn a_repeated_hello_moves_the_route_once_the_session_answers_there() {
+        let now = Instant::now();
+        let first = PeerId {
+            local_ip: Some([192, 0, 2, 2].into()),
+            ..addr([192, 0, 2, 1], 50001)
+        };
+        let second = PeerId {
+            local_ip: Some([192, 0, 2, 3].into()),
+            ..first
+        };
+        let mut session = Session::new(1234);
+        let opened = datagram(&mut session, first, 0, identified_hello(1, 77), now);
+        let id = session.session_id().unwrap();
+        let media = opened.new_target.unwrap();
+        assert_ne!(media.addr, first.addr);
+
+        let replay = datagram(&mut session, second, 0, identified_hello(1, 77), now);
+        assert_eq!(replay.replies, vec![(second, opened.replies[0].1.clone())]);
+        assert!(replay.updated_route.is_none() && replay.new_target.is_none());
+        assert_eq!(session.peer(), Some(first));
+
+        // Neither a wrong id nor another port is the session's.
+        let other_port = PeerId {
+            addr: Some(([192, 0, 2, 1], 50009).into()),
+            ..second
+        };
+        for (source, session_id) in [(second, id ^ 1), (other_port, id)] {
+            let stray = datagram(&mut session, source, session_id, ping(), now);
+            assert!(stray.replies.is_empty() && stray.updated_route.is_none());
+            assert_eq!(session.peer(), Some(first));
+        }
+
+        let answered = datagram(&mut session, second, id, ping(), now);
+        assert_eq!(answered.replies[0].0, second);
+        assert_eq!(
+            answered.updated_route,
+            Some(PeerId {
+                local_ip: second.local_ip,
+                ..media
+            })
+        );
+        assert!(answered.new_target.is_none());
+        assert_eq!(session.session_id(), Some(id));
+        assert_eq!(session.tick(&TestConfig, true, now).replies[0].0, second);
+
+        // Settled: a late packet on the first address changes nothing.
+        let late = datagram(&mut session, first, id, ping(), now);
+        assert_eq!(late.replies[0].0, second);
+        assert!(late.updated_route.is_none());
+    }
+
+    #[test]
+    fn a_repeated_hello_moves_nothing_when_the_session_goes_on_where_it_was() {
+        let now = Instant::now();
+        let first = PeerId {
+            local_ip: Some([192, 0, 2, 2].into()),
+            ..addr([192, 0, 2, 1], 50001)
+        };
+        let second = PeerId {
+            local_ip: Some([192, 0, 2, 3].into()),
+            ..first
+        };
+        // The client is heard on its own address, or repeats its HELLO2
+        // there, after the repeat on the other one.
+        for goes_on in [ping(), identified_hello(1, 77)] {
+            let mut session = Session::new(1234);
+            datagram(&mut session, first, 0, identified_hello(1, 77), now);
+            let id = session.session_id().unwrap();
+            datagram(&mut session, second, 0, identified_hello(1, 77), now);
+            let header_id = if matches!(goes_on, ControlMessage::Hello2(_)) {
+                0
+            } else {
+                id
+            };
+            datagram(&mut session, first, header_id, goes_on, now);
+            let late = datagram(&mut session, second, id, ping(), now);
+            assert_eq!(late.replies[0].0, first);
+            assert!(late.updated_route.is_none());
+            assert_eq!(session.peer(), Some(first));
+        }
+    }
+
     #[test]
     fn pairing_required_code_rotation_retry_token_and_regeneration() {
         let config = pair_config(true);
@@ -4471,6 +4832,7 @@ mod tests {
         assert_eq!(
             ended(&bye),
             SessionEnd {
+                tablet: false,
                 session_id: Some(id),
                 client_nonce: 0xA1,
                 link: LinkId::Udp,
@@ -4722,6 +5084,7 @@ mod tests {
         assert_eq!(
             ended(&refused),
             SessionEnd {
+                tablet: false,
                 session_id: None,
                 client_nonce: 9,
                 link: LinkId::Udp,

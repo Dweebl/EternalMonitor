@@ -69,6 +69,9 @@ If EternalMonitor is useful to you, a star helps other people find it.
 - **Apple Pencil as a real pen.** Windows receives Windows Ink pressure and tilt,
   and the pen lands under the tip on any monitor layout. Drawing mode ignores your
   palm on the canvas, and Clip Studio Paint works with its Tablet PC setting.
+- **[Graphics tablet](SETUP.md#use-the-ipad-as-a-graphics-tablet-optional)** (in development).
+  Draw on the iPad while watching your PC monitor. Map the active area to a
+  display and optionally blank the iPad screen. Video and audio stay off.
 - **Touch, keyboard and pointer.** Tap to click, drag, scroll with two fingers and
   hold to right-click. Hardware keyboards, trackpads and mice work too, with
   sticky modifiers and middle-click.
@@ -249,6 +252,7 @@ streaming system test on every pull request.
 | `ETERNAL_INPUT` | Encoder input: `automatic` (default: BGRA for NVIDIA, YUV420 for others), `yuv420`, `auto` or `bgra` |
 | `ETERNAL_MAX_DGRAM` | Media datagram size, 576 to 1400 bytes |
 | `ETERNAL_CAPTURE` | `synthetic` swaps DXGI for a generated test pattern |
+| `ETERNAL_SYNTH_SIZE` | Synthetic capture size as `WxH`, 16x16 to 7680x4320 (default 1280x720) |
 | `ETERNAL_AUDIO` | `synthetic` selects the deterministic audio test source |
 | `ETERNAL_HEADLESS` | `1` runs without the window; Ctrl+C shuts down cleanly |
 | `ETERNAL_ABR` | `0` disables adaptive bitrate |
@@ -256,6 +260,7 @@ streaming system test on every pull request.
 | `ETERNAL_AMF_DIAG` | `1` writes AMF bitstream diagnostics |
 | `ETERNAL_LEGACY_PTS` | `1` restores the old frame-counter timestamps |
 | `ETERNAL_DROP`, `ETERNAL_REORDER`, `ETERNAL_JITTER_MS` | Test only: inject loss, reordering or jitter |
+| `ETERNAL_FORCE_IDR_PERIOD` | Test only: request a keyframe on every Nth captured frame, to test keyframe bursts. AMD encoders (AMF) ignore it |
 | `ETERNAL_USB_DIRECT` | Test only: a TCP endpoint in place of the USB tunnel. Read only by debug builds and builds with the `usb-direct` feature |
 
 </details>

@@ -82,6 +82,18 @@ final class ContentRectMapperTests: XCTestCase {
         var badPhase = [UInt8](encoded)
         badPhase[16 + 12 + 4] = 99
         XCTAssertNil(Wire.parseControl(Data(badPhase)))
+
+        XCTAssertEqual(PacketType.touchFrame.rawValue, 0x61)
+        XCTAssertEqual(HelloAck.hostCapTouch, 1 << 15)
+        XCTAssertNotEqual(HelloAck.hostCapTouch, HelloAck.hostCapTablet)
+
+        let tenContacts = (1...10).map { i in
+            WireTouchContact(contactId: UInt32(i), phase: .move, x: Float(i) * 0.09, y: 0.5, radiusX: 8, radiusY: 8)
+        }
+        let tenFrame = WireTouchFrame(timestampUs: 987_654, contacts: tenContacts)
+        let tenEncoded = Wire.encodeControl(sessionId: 42, msgSeq: 8, message: .touchFrame(tenFrame))
+        let (_, tenDecoded) = try XCTUnwrap(Wire.parseControl(tenEncoded))
+        XCTAssertEqual(tenDecoded, .touchFrame(tenFrame))
     }
 }
 

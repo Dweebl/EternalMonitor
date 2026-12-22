@@ -5,6 +5,10 @@
 # one the build itself uses). If unset, falls back to .cargo\config.toml for
 # developer machines that pin it there.
 
+param(
+    [switch]$SkipBuild
+)
+
 $ErrorActionPreference = "Stop"
 $repo = Split-Path -Parent $PSScriptRoot
 Set-Location $repo
@@ -28,9 +32,13 @@ function Resolve-FfmpegDir {
     throw "FFMPEG_DIR is not set. Point it at your FFmpeg 7.1 shared SDK (the folder containing bin\avcodec-*.dll)."
 }
 
-Write-Host "[1/5] Building release binary..."
-cargo build --release --locked -p eternal-host -p eternal-updater
-if ($LASTEXITCODE -ne 0) { exit 1 }
+if (-not $SkipBuild) {
+    Write-Host "[1/5] Building release binary..."
+    cargo build --release --locked -p eternal-host -p eternal-updater
+    if ($LASTEXITCODE -ne 0) { exit 1 }
+} else {
+    Write-Host "[1/5] Skipping cargo build (-SkipBuild)"
+}
 
 Write-Host "[2/5] Preparing dist/..."
 if (Test-Path $distDir) { Remove-Item $distDir -Recurse -Force }

@@ -314,7 +314,8 @@ pub fn note_session_start(session_id: u32, shared: &SharedControl) {
     );
     *SESSION_FALLBACK.lock() = SessionFallback {
         session_id: Some(session_id),
-        mode: Some(Arc::clone(&shared.capture_target)),
+        // A second screen that fails late is no part of a tablet session.
+        mode: (!shared.tablet_mode).then(|| Arc::clone(&shared.capture_target)),
         reason: None,
     };
 }
@@ -495,6 +496,7 @@ pub fn session_summary(
         EndReason::Refused(_) => "error",
         _ if streamed => "streamed",
         EndReason::Goodbye(ByeReason::UserDisconnect) => "user_ended",
+        EndReason::Goodbye(ByeReason::Error) | EndReason::Liveness if end.tablet => "error",
         EndReason::Goodbye(ByeReason::Error) | EndReason::Liveness => "no_picture",
         EndReason::Goodbye(_)
         | EndReason::Superseded
@@ -508,6 +510,8 @@ pub fn session_summary(
         EndReason::Refused(_) => "other",
         EndReason::LinkLost if matches!(end.link, LinkId::Usb { .. }) => "usb_lost",
         EndReason::LinkLost => "other",
+        EndReason::Liveness if end.tablet => "signal_lost",
+        EndReason::Goodbye(ByeReason::Error) if end.tablet => "other",
         EndReason::Liveness | EndReason::Goodbye(ByeReason::Error) if !streamed && gpu_refused => {
             "capture_failed"
         }
@@ -542,6 +546,7 @@ pub fn session_summary(
     let transport = match end.link {
         LinkId::Udp => "wifi",
         LinkId::Usb { .. } => "usb",
+        LinkId::Browser { .. } => "browser",
     };
     let ttff = end.first_video.map_or("-".to_string(), |video| {
         (video.as_millis().min(600_000) as u64).to_string()
@@ -554,7 +559,11 @@ pub fn session_summary(
          mode={} stage={stage} outcome={outcome} failure={failure} fallback={} end={end_token} \
          ttff_ms={ttff} duration_ms={} os={} hw=pc gpu={} hybrid={hybrid}",
         end.client_nonce,
-        if second_screen {
+        // The v1 summary only names video modes. Keep its vocabulary and
+        // never count an input-only session as a failed mirror attempt.
+        if end.tablet {
+            "unknown"
+        } else if second_screen {
             "second_screen"
         } else {
             "mirror"
@@ -725,7 +734,7 @@ pub(crate) mod tests {
         static CONTRACT: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
             regex::Regex::new(concat!(
                 r"^session_summary v=1 role=(pc|ipad) session_id=(0|[1-9][0-9]{0,9}|-) nonce=([0-9a-f]{16}|-)",
-                r" transport=(usb|wifi) mode=(mirror|second_screen|unknown)",
+                r" transport=(usb|wifi|browser) mode=(mirror|second_screen|unknown)",
                 r" stage=(started|hello_sent|accepted|video_sent|first_frame|steady)",
                 r" outcome=(streamed|no_reply|no_picture|pairing|user_ended|app_ended|error)",
                 r" failure=(none|no_reply|no_video|no_frame|vdd_enable_failed|vdd_attach_timeout|vdd_not_attached|capture_failed|encoder_failed|usb_lost|signal_lost|other)",
@@ -840,6 +849,7 @@ pub(crate) mod tests {
 
     fn end(reason: EndReason, first_video_ms: Option<u64>, duration_ms: u64) -> SessionEnd {
         SessionEnd {
+            tablet: false,
             session_id: (!matches!(reason, EndReason::Refused(_))).then_some(2_654_435_769),
             client_nonce: 0x0e2e_0001,
             link: LinkId::Udp,
@@ -858,6 +868,18 @@ pub(crate) mod tests {
                 .find_map(|word| word.strip_prefix(key))
                 .unwrap()
         })
+    }
+
+    #[test]
+    fn losing_a_tablet_session_is_not_a_missing_picture() {
+        let mut session = end(EndReason::Liveness, None, 30_000);
+        session.tablet = true;
+        let line = session_summary(&session, false, None, false, &pc());
+        assert!(line.contains(" mode=unknown "));
+        assert_eq!(
+            tokens(&line),
+            ["accepted", "error", "signal_lost", "liveness"]
+        );
     }
 
     #[test]
@@ -880,6 +902,21 @@ pub(crate) mod tests {
              fallback=attach_timeout end=goodbye ttff_ms=412 duration_ms=61234 \
              os=win:26200.9457 hw=pc gpu=Intel+NVIDIA hybrid=true"
         );
+        assert_contract(&line);
+    }
+
+    #[test]
+    fn a_browsers_summary_says_so() {
+        let browser = SessionEnd {
+            link: LinkId::Browser { id: 41 },
+            ..end(
+                EndReason::Goodbye(ByeReason::UserDisconnect),
+                Some(300),
+                60_000,
+            )
+        };
+        let line = session_summary(&browser, false, None, false, &pc());
+        assert!(line.contains(" transport=browser mode=mirror "), "{line}");
         assert_contract(&line);
     }
 

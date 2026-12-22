@@ -32,6 +32,7 @@ const ACTIVE_PRESSURE: u32 = 512;
 pub mod touch_flag {
     pub const INRANGE: u32 = 0x0000_0002;
     pub const INCONTACT: u32 = 0x0000_0004;
+    pub const CONFIDENCE: u32 = 0x0000_4000;
     pub const CANCELED: u32 = 0x0000_8000;
     pub const DOWN: u32 = 0x0001_0000;
     pub const UPDATE: u32 = 0x0002_0000;
@@ -109,9 +110,9 @@ mod win32 {
         POINTER_FEEDBACK_DEFAULT, POINTER_TYPE_INFO, POINTER_TYPE_INFO_0,
     };
     use windows::Win32::UI::Input::Pointer::{
-        InjectSyntheticPointerInput, POINTER_FLAGS, POINTER_FLAG_CANCELED, POINTER_FLAG_DOWN,
-        POINTER_FLAG_INCONTACT, POINTER_FLAG_INRANGE, POINTER_FLAG_UP, POINTER_FLAG_UPDATE,
-        POINTER_INFO, POINTER_TOUCH_INFO,
+        InjectSyntheticPointerInput, POINTER_FLAGS, POINTER_FLAG_CANCELED,
+        POINTER_FLAG_CONFIDENCE, POINTER_FLAG_DOWN, POINTER_FLAG_INCONTACT, POINTER_FLAG_INRANGE,
+        POINTER_FLAG_UP, POINTER_FLAG_UPDATE, POINTER_INFO, POINTER_TOUCH_INFO,
     };
     use windows::Win32::UI::WindowsAndMessaging::PT_TOUCH;
 
@@ -121,6 +122,7 @@ mod win32 {
     const _: () = {
         assert!(POINTER_FLAG_INRANGE.0 == touch_flag::INRANGE);
         assert!(POINTER_FLAG_INCONTACT.0 == touch_flag::INCONTACT);
+        assert!(POINTER_FLAG_CONFIDENCE.0 == touch_flag::CONFIDENCE);
         assert!(POINTER_FLAG_CANCELED.0 == touch_flag::CANCELED);
         assert!(POINTER_FLAG_DOWN.0 == touch_flag::DOWN);
         assert!(POINTER_FLAG_UPDATE.0 == touch_flag::UPDATE);
@@ -190,7 +192,7 @@ mod win32 {
                                 touchMask: mask,
                                 rcContact: rc,
                                 rcContactRaw: rc,
-                                orientation: 90,
+                                orientation: 0,
                                 pressure: c.pressure,
                             },
                         },
@@ -419,7 +421,10 @@ impl<A: TouchApi> TouchDevice<A> {
                             y: vy,
                             radius_x: rx,
                             radius_y: ry,
-                            flags: touch_flag::UPDATE | touch_flag::INRANGE | touch_flag::INCONTACT,
+                            flags: touch_flag::UPDATE
+                                | touch_flag::INRANGE
+                                | touch_flag::INCONTACT
+                                | touch_flag::CONFIDENCE,
                             pressure: ACTIVE_PRESSURE,
                         });
                     } else if let Some(slot_id) = Self::alloc_slot(&mut next_slots) {
@@ -440,7 +445,10 @@ impl<A: TouchApi> TouchDevice<A> {
                             y: vy,
                             radius_x: rx,
                             radius_y: ry,
-                            flags: touch_flag::DOWN | touch_flag::INRANGE | touch_flag::INCONTACT,
+                            flags: touch_flag::DOWN
+                                | touch_flag::INRANGE
+                                | touch_flag::INCONTACT
+                                | touch_flag::CONFIDENCE,
                             pressure: ACTIVE_PRESSURE,
                         });
                     }
@@ -461,7 +469,10 @@ impl<A: TouchApi> TouchDevice<A> {
                             y: vy,
                             radius_x: rx,
                             radius_y: ry,
-                            flags: touch_flag::UPDATE | touch_flag::INRANGE | touch_flag::INCONTACT,
+                            flags: touch_flag::UPDATE
+                                | touch_flag::INRANGE
+                                | touch_flag::INCONTACT
+                                | touch_flag::CONFIDENCE,
                             pressure: ACTIVE_PRESSURE,
                         });
                     } else if let Some(slot_id) = Self::alloc_slot(&mut next_slots) {
@@ -483,7 +494,10 @@ impl<A: TouchApi> TouchDevice<A> {
                             y: vy,
                             radius_x: rx,
                             radius_y: ry,
-                            flags: touch_flag::DOWN | touch_flag::INRANGE | touch_flag::INCONTACT,
+                            flags: touch_flag::DOWN
+                                | touch_flag::INRANGE
+                                | touch_flag::INCONTACT
+                                | touch_flag::CONFIDENCE,
                             pressure: ACTIVE_PRESSURE,
                         });
                     }
@@ -522,7 +536,10 @@ impl<A: TouchApi> TouchDevice<A> {
                     y: prev.last_px.1,
                     radius_x: prev.radius_x,
                     radius_y: prev.radius_y,
-                    flags: touch_flag::UPDATE | touch_flag::INRANGE | touch_flag::INCONTACT,
+                    flags: touch_flag::UPDATE
+                        | touch_flag::INRANGE
+                        | touch_flag::INCONTACT
+                        | touch_flag::CONFIDENCE,
                     pressure: ACTIVE_PRESSURE,
                 });
             }
@@ -578,7 +595,10 @@ impl<A: TouchApi> TouchDevice<A> {
                 y: vy,
                 radius_x: prev.radius_x,
                 radius_y: prev.radius_y,
-                flags: touch_flag::UPDATE | touch_flag::INRANGE | touch_flag::INCONTACT,
+                flags: touch_flag::UPDATE
+                    | touch_flag::INRANGE
+                    | touch_flag::INCONTACT
+                    | touch_flag::CONFIDENCE,
                 pressure: ACTIVE_PRESSURE,
             });
         }
@@ -760,7 +780,10 @@ mod tests {
         assert_eq!((b1[0].x, b1[0].y), orig_100);
         assert_eq!(
             b1[1].flags,
-            touch_flag::UPDATE | touch_flag::INRANGE | touch_flag::INCONTACT
+            touch_flag::UPDATE
+                | touch_flag::INRANGE
+                | touch_flag::INCONTACT
+                | touch_flag::CONFIDENCE
         );
 
         // New finger 300 recycles slot 0.
@@ -778,7 +801,10 @@ mod tests {
         assert_eq!(dev.api.batches[2][0].slot_id, 0);
         assert_eq!(
             dev.api.batches[2][0].flags,
-            touch_flag::DOWN | touch_flag::INRANGE | touch_flag::INCONTACT
+            touch_flag::DOWN
+                | touch_flag::INRANGE
+                | touch_flag::INCONTACT
+                | touch_flag::CONFIDENCE
         );
     }
 
@@ -801,7 +827,10 @@ mod tests {
         assert_eq!(dev.active_count(), 1);
         assert_eq!(
             dev.api.batches[0][0].flags,
-            touch_flag::DOWN | touch_flag::INRANGE | touch_flag::INCONTACT
+            touch_flag::DOWN
+                | touch_flag::INRANGE
+                | touch_flag::INCONTACT
+                | touch_flag::CONFIDENCE
         );
 
         // Duplicate Down becomes UPDATE.
@@ -817,7 +846,10 @@ mod tests {
         );
         assert_eq!(
             dev.api.batches[1][0].flags,
-            touch_flag::UPDATE | touch_flag::INRANGE | touch_flag::INCONTACT
+            touch_flag::UPDATE
+                | touch_flag::INRANGE
+                | touch_flag::INCONTACT
+                | touch_flag::CONFIDENCE
         );
 
         // Late Down/Move are dropped.
@@ -908,5 +940,39 @@ mod tests {
             dev.api.batches.last().unwrap()[0].flags,
             touch_flag::UP | touch_flag::CANCELED
         );
+    }
+
+    #[test]
+    fn supports_ten_simultaneous_contacts_and_ignores_eleventh() {
+        let mut dev = TouchDevice::new(FakeTouchApi::default());
+        let t0 = Instant::now();
+        let contacts: Vec<TouchContact> = (1..=10)
+            .map(|i| contact(i, TouchPhase::Down, i as f32 * 0.08, 0.5))
+            .collect();
+        dev.inject_frame(
+            &TouchFrame {
+                timestamp_us: 1,
+                contacts,
+            },
+            MON,
+            SCREEN,
+            false,
+            t0,
+        );
+        assert_eq!(dev.active_count(), MAX_TOUCH_CONTACTS);
+        assert_eq!(dev.api.batches[0].len(), MAX_TOUCH_CONTACTS);
+
+        // An 11th simultaneous contact is dropped cleanly without disturbing active slots.
+        dev.inject_frame(
+            &TouchFrame {
+                timestamp_us: 2,
+                contacts: vec![contact(11, TouchPhase::Down, 0.9, 0.5)],
+            },
+            MON,
+            SCREEN,
+            false,
+            t0 + Duration::from_millis(10),
+        );
+        assert_eq!(dev.active_count(), MAX_TOUCH_CONTACTS);
     }
 }

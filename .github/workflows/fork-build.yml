@@ -52,6 +52,7 @@ jobs:
               - 'proto/**'
               - 'installer/**'
               - 'scripts/build-installer.ps1'
+              - 'scripts/package.ps1'
               - 'Cargo.toml'
               - 'Cargo.lock'
             ios:
@@ -164,11 +165,26 @@ jobs:
         shell: pwsh
         run: .\scripts\build-installer.ps1
 
+      - name: Build Windows portable zip
+        shell: pwsh
+        run: |
+          .\scripts\package.ps1 -SkipBuild
+          $zip = Get-ChildItem "build\out\EternalMonitor-v*-windows-portable.zip" | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+          if (-not $zip) { throw "Portable zip not found in build\out" }
+          Copy-Item $zip.FullName "build\out\EternalMonitor-Windows-Portable.zip" -Force
+
       - name: Upload Windows installer artifact
         uses: actions/upload-artifact@v4
         with:
           name: eternalmonitor-windows-installer
           path: build\out\EternalMonitor-Setup.exe
+          if-no-files-found: error
+
+      - name: Upload Windows portable artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: eternalmonitor-windows-portable
+          path: build\out\EternalMonitor-Windows-Portable.zip
           if-no-files-found: error
 
   ios-ipa:
@@ -320,6 +336,13 @@ jobs:
           name: eternalmonitor-windows-installer
           path: artifacts
 
+      - name: Download Windows portable zip
+        if: needs.windows-build.result == 'success'
+        uses: actions/download-artifact@v4
+        with:
+          name: eternalmonitor-windows-portable
+          path: artifacts
+
       - name: Download iOS IPA
         if: needs.ios-ipa.result == 'success'
         uses: actions/download-artifact@v4
@@ -343,7 +366,7 @@ jobs:
           : > checksums.txt
           UPLOAD_FILES=(checksums.txt)
 
-          for ASSET in EternalMonitor-Setup.exe EternalMonitor-Unsigned.ipa; do
+          for ASSET in EternalMonitor-Setup.exe EternalMonitor-Windows-Portable.zip EternalMonitor-Unsigned.ipa; do
             if [ -f "$ASSET" ]; then
               sha256sum "$ASSET" >> checksums.txt
               UPLOAD_FILES+=("$ASSET")

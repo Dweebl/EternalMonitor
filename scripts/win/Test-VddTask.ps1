@@ -4,6 +4,7 @@
 param([switch]$RunRegistration)
 
 $ErrorActionPreference = 'Stop'
+$systemPowerShell = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
 $script = Get-Content -Raw (Join-Path $PSScriptRoot '..\..\host\src\vdd_task.ps1')
 $mock = @'
 # $EMBusy[name]: how many more state reads report that task as running.
@@ -19,17 +20,19 @@ function New-Object {
         $folder = [pscustomobject]@{}
         $folder | Add-Member ScriptMethod GetTask {
             param($name)
-            if ($global:EMMissing -contains $name) {
+            if ($global:EMMissing -contains $name -or ($global:EMMissingAfterRun -and $global:EMRan)) {
                 throw [System.Runtime.InteropServices.COMException]::new(
                     'The system cannot find the file specified. (Exception from HRESULT: 0x80070002)', -2147024894)
             }
-            $task = [pscustomobject]@{ Name = $name; Enabled = $true; LastTaskResult = 0
+            $task = [pscustomobject]@{ Name = $name; Enabled = !$global:EMDisabled; LastTaskResult = $global:EMResult
                 Definition = [pscustomobject]@{ Settings = [pscustomobject]@{ AllowDemandStart = $true } } }
             $task | Add-Member ScriptProperty State {
+                if ($global:EMRan) { return $global:EMAfterState }
                 if ($global:EMBusy[$this.Name] -gt 0) { $global:EMBusy[$this.Name]--; 4 } else { 3 }
             }
             $task | Add-Member ScriptMethod Run {
                 param($arguments)
+                $global:EMRan = $true
                 $busy = ($global:EMBusy.Keys | Where-Object { $global:EMBusy[$_] -gt 0 }) -join ','
                 [Console]::Out.WriteLine("RUN $($this.Name) busy=[$busy]")
                 $running = [pscustomobject]@{ State = $global:EMRunState }
@@ -44,18 +47,44 @@ function New-Object {
 }
 '@
 
-function Invoke-Case([hashtable]$busy, [string]$arguments, [string[]]$missing = @(), [int]$runState = 3) {
+function Invoke-Case([hashtable]$busy, [string]$arguments, [string[]]$missing = @(), [int]$runState = 3,
+                     [int]$result = 0, [int]$afterState = 3, [switch]$disabled, [switch]$missingAfterRun) {
     $file = Join-Path $env:TEMP ('em-vdd-task-test-' + [guid]::NewGuid().ToString('N') + '.ps1')
     $busyText = ($busy.GetEnumerator() | ForEach-Object { "'$($_.Key)' = $($_.Value)" }) -join '; '
     $missingText = ($missing | ForEach-Object { "'$_'" }) -join ', '
-    $body = "`$global:EMBusy = @{ $busyText }`n`$global:EMMissing = @($missingText)`n`$global:EMRunState = $runState`n$mock`n& {`n$script`n} $arguments`n"
+    $body = @"
+`$global:EMBusy = @{ $busyText }
+`$global:EMMissing = @($missingText)
+`$global:EMMissingAfterRun = $([int]$missingAfterRun.IsPresent)
+`$global:EMRunState = $runState
+`$global:EMResult = $result
+`$global:EMAfterState = $afterState
+`$global:EMDisabled = $([int]$disabled.IsPresent)
+$mock
+& {
+$script
+} $arguments
+"@
     Set-Content -Path $file -Value $body -Encoding UTF8
     # The child's stderr is expected output here, not a failure of this script.
     $ErrorActionPreference = 'Continue'
     try {
-        $output = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $file 2>&1 | Out-String
+        $output = & $systemPowerShell -NoProfile -ExecutionPolicy Bypass -File $file 2>&1 | Out-String
         [pscustomobject]@{ Code = $LASTEXITCODE; Output = $output }
     } finally { Remove-Item $file -ErrorAction SilentlyContinue }
+}
+
+# Only a confirmed refusal or a failed task that is now idle returns 2.
+$case = Invoke-Case @{} "-Task 'Disable' -After 'Enable'" -disabled
+if ($case.Code -ne 2 -or $case.Output -match 'RUN ' -or $case.Output -notmatch 'cannot be started') {
+    throw "A disabled task was not reported as refused: $($case.Output)"
+}
+foreach ($state in 0, 1, 2, 3, 4) {
+    $case = Invoke-Case @{} "-Task 'Disable' -After 'Enable'" -result 1 -afterState $state
+    $expected = if ($state -in @(1,3)) { 2 } else { 1 }
+    if ($case.Code -ne $expected -or $case.Output -notmatch 'VDD task failed: Disable, result=1') {
+        throw "Unexpected failed Disable result for state $state ($($case.Code)): $($case.Output)"
+    }
 }
 
 # A Disable waits for an Enable still running in Task Scheduler, then runs.
@@ -96,10 +125,14 @@ $case = Invoke-Case @{} "-Task 'Disable' -After 'Enable'" @('Enable')
 if ($case.Code -ne 0 -or $case.Output -notmatch 'RUN Disable') {
     throw "A missing -After task stopped the requested one: $($case.Output)"
 }
-# A missing requested task still fails, as Missing for the host.
+# The same HRESULT can mean the request never started or we lost its result.
 $case = Invoke-Case @{} "-Task 'Disable' -After 'Enable'" @('Disable')
-if ($case.Code -ne 1 -or $case.Output -notmatch '0x80070002' -or $case.Output -match 'RUN') {
-    throw "A missing requested task was not reported: $($case.Output)"
+if ($case.Code -ne 3 -or $case.Output -notmatch '0x80070002' -or $case.Output -match 'RUN') {
+    throw "A missing requested task was not reported before launch ($($case.Code)): $($case.Output)"
+}
+$case = Invoke-Case @{} "-Task 'Disable' -After 'Enable'" -missingAfterRun
+if ($case.Code -ne 1 -or $case.Output -notmatch '0x80070002' -or $case.Output -notmatch 'RUN Disable') {
+    throw "A missing result after launch was not left unknown ($($case.Code)): $($case.Output)"
 }
 Write-Output 'VDD task checks passed: waits for the other direction, earlier runs, hung Enable bound, queued instance, no -After, missing tasks'
 
@@ -155,7 +188,10 @@ function Test-MockedRegistrar([string]$SlowCall) {
     function New-Object { param($ComObject) $service }
     function New-ScheduledTaskPrincipal {}
     function New-ScheduledTaskSettingsSet {}
-    function New-ScheduledTaskAction {}
+    function New-ScheduledTaskAction {
+        param($Execute, $Argument)
+        if ($Execute -ne $systemPowerShell) { throw "Unexpected task executable: $Execute" }
+    }
     function Register-ScheduledTask {
         if ($SlowCall) { throw 'Registration continued after the deadline.' }
     }
@@ -177,6 +213,25 @@ Test-MockedRegistrar ''
 Test-MockedRegistrar 'Stop'
 Test-MockedRegistrar 'State'
 Write-Output 'VDD registrar checks passed: legacy registrar rejected, no direct toggle, slow Stop and state read counted against the deadline'
+
+function Test-RemovalWithoutPowerShellOnPath {
+    # Run the uninstall script with a harmless toggle and no real task removal.
+    function Unregister-ScheduledTask {}
+    $fixture = Join-Path $env:TEMP ('em-vdd-remove-' + [guid]::NewGuid().ToString('N'))
+    $oldPath = $env:Path
+    New-Item -ItemType Directory -Path $fixture | Out-Null
+    try {
+        Copy-Item (Join-Path $PSScriptRoot '..\..\installer\scripts\vdd-tasks-remove.ps1') $fixture
+        Set-Content (Join-Path $fixture 'vdd-toggle.ps1') 'param($Action); Write-Output "toggle=$Action"'
+        $env:Path = [Environment]::SystemDirectory
+        $result = & (Join-Path $fixture 'vdd-tasks-remove.ps1')
+        if ($result -ne 'toggle=disable') { throw "Uninstall failed to disable the display: $result" }
+    } finally {
+        $env:Path = $oldPath
+        Remove-Item -LiteralPath $fixture -Recurse -Force
+    }
+}
+Test-RemovalWithoutPowerShellOnPath
 
 if ($env:CI -ne 'true' -and !$RunRegistration) {
     Write-Output 'Skipping real VDD task registration checks outside CI. Use -RunRegistration to opt in.'
@@ -206,7 +261,7 @@ try {
 
     # Install older definitions with sleeping actions. Allow starts so this
     # test also works on a laptop already on battery.
-    $action = New-ScheduledTaskAction -Execute "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" `
+    $action = New-ScheduledTaskAction -Execute $systemPowerShell `
         -Argument '-NoProfile -NonInteractive -Command "Start-Sleep -Seconds 300"'
     $principal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
     $oldSettings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries
@@ -233,7 +288,11 @@ try {
         if ($task.State -in @(2, 4) -or $task.GetInstances(0).Count -ne 0) {
             throw "An instance of '$name' survived task registration."
         }
-        $settings = (Get-ScheduledTask -TaskPath '\' -TaskName $name).Settings
+        $registered = Get-ScheduledTask -TaskPath '\' -TaskName $name
+        if ($registered.Actions.Count -ne 1 -or $registered.Actions[0].Execute -ne $systemPowerShell) {
+            throw "'$name' must run Windows PowerShell by its full path."
+        }
+        $settings = $registered.Settings
         if ($settings.DisallowStartIfOnBatteries -ne $false -or $settings.StopIfGoingOnBatteries -ne $false) {
             throw "'$name' must be allowed to start and keep running on battery."
         }

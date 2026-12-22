@@ -1,3 +1,44 @@
+## Unreleased
+
+### Find out why a connection stopped
+
+- On Windows, open **Stream** and choose **Check connection** to check the
+  network, firewall, USB connection, Second screen and app compatibility.
+  You can review a short summary before sending it with **Get help**.
+- On iPad, the next step depends on what the app could check. If the PC was
+  visible but didn't answer, look for a warning on Windows. If the address
+  looks like it belongs to another network, join the PC's network and scan
+  its QR code. For USB, check whether Apple Devices can see your iPad.
+- Paste a PC address and port together. If you entered a different port,
+  the iPad asks which one to use.
+- If a paired PC doesn't answer, turning off **Reconnect automatically** on
+  the iPad now stops pending retries. Tap **Try again** when you're ready.
+
+### Update without interrupting your stream
+
+- The banner identifies the device that needs updating and shows what's
+  changed when release notes are available. On Windows, **Update after
+  streaming** keeps your session open until you stop.
+- After the Windows update, reconnect your iPad to check that it's receiving
+  video. You can also check for an optional Beta for a specific problem.
+  You choose whether to try it.
+
+## EternalMonitor v0.3.8
+
+Released December 21, 2026.
+
+### Windows fixes for Second screen
+
+- Clicking **Stop** in the app or tray now removes the virtual monitor even
+  when EternalMonitor stays open. The monitor also disappears if the
+  stream fails and needs a manual restart.
+- If a connection drops briefly, the iPad still has 10 seconds to reconnect
+  without moving your windows.
+- Second screen can start on PCs where Windows PowerShell is missing from
+  the system search path.
+
+Install this update on the PC. Your current iPad app keeps working.
+
 ## EternalMonitor v0.3.7
 
 Released December 18, 2026.
