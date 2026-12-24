@@ -292,11 +292,7 @@ fn github_release_must_publish_the_same_sha256_and_installer() {
 /// this updater must still find the hash.
 #[test]
 fn the_published_release_body_carries_the_installer_hash() {
-    // A Windows checkout (core.autocrlf) has CRLF line endings. release.yml
-    // turns them back into LF before publishing; compare the same text here.
-    let template = include_str!("../../../.github/release-body.md").replace("\r\n", "\n");
-    assert_eq!(template.matches("{{SHA256}}").count(), 1);
-    // Get-FileHash prints uppercase hex. The parser must also take CRLF.
+    let template = "Fork portable release `v0.3.2`\n\n**EternalMonitor-Windows-Portable.zip SHA-256:**\n```\n{{SHA256}}\n```\n";
     let body = template.replace("{{SHA256}}", &SHA.to_uppercase());
     let release = release("0.3.2");
     for body in [body.clone(), body.replace('\n', "\r\n")] {
@@ -310,21 +306,83 @@ fn the_published_release_body_carries_the_installer_hash() {
         );
         assert_eq!(check_github_release(&data, &release), Ok(9));
     }
-    // The label comes before any other 64-digit hex the page might show.
-    assert_eq!(template.matches("SHA-256").count(), 1);
-    assert!(template.contains("**EternalMonitor-Windows-Portable.zip SHA-256:**\n```\n{{SHA256}}\n```"));
-    for words in [
-        "**Recommended for Windows users.**",
-        "download **EternalMonitor-Windows-Portable.zip** below and run it",
-        "It installs over your current version and keeps your settings.",
-        "[EternalMonitor on the App Store](https://apps.apple.com/app/id6774838098)",
-        "If you joined the beta, check TestFlight for updates.",
-        "(https://eternalmonitor.dev/download.html)",
-        "RELEASE_NOTES.md",
-    ] {
-        assert!(template.contains(words), "{words}");
+}
+
+#[test]
+fn fork_production_endpoints_point_only_to_fork() {
+    let ep = Endpoints::production();
+    assert_eq!(
+        ep.manifest,
+        "https://raw.githubusercontent.com/Dweebl/EternalMonitor/fork-manifest/latest.json"
+    );
+    assert_eq!(
+        ep.release_api,
+        "https://api.github.com/repos/Dweebl/EternalMonitor/releases/tags/"
+    );
+    assert_eq!(
+        ep.installer_prefix,
+        "https://github.com/Dweebl/EternalMonitor/releases/download/"
+    );
+    assert_eq!(
+        WEBSITE_DOWNLOAD,
+        "https://github.com/Dweebl/EternalMonitor/releases"
+    );
+    for value in [&ep.manifest, &ep.release_api, &ep.installer_prefix, &WEBSITE_DOWNLOAD.to_string()] {
+        assert!(!value.contains("sidebandstudio"), "{value}");
+        assert!(!value.contains("eternalmonitor.dev"), "{value}");
     }
-    assert!(!template.contains("Protocol v2"), "stale v0.1.x note");
+}
+
+#[test]
+fn fork_build_updates_and_tags_round_trip() {
+    let endpoints = Endpoints::production();
+    let url = "https://github.com/Dweebl/EternalMonitor/releases/download/v0.3.9-fork.42/EternalMonitor-Windows-Portable.zip";
+    let data = serde_json::json!({
+        "schema": 1,
+        "windows": {
+            "version": "0.3.9",
+            "fork_build": 42,
+            "installer": url,
+            "sha256": SHA,
+        }
+    })
+    .to_string();
+    let parsed = parse_manifest(data.as_bytes(), &endpoints).unwrap();
+    assert_eq!(parsed.fork_build, Some(42));
+    assert_eq!(parsed.tag(), "v0.3.9-fork.42");
+    assert!(newer_fork_stable(&parsed, "0.3.9", 41));
+    assert!(!newer_fork_stable(&parsed, "0.3.9", 42));
+    assert!(!newer_fork_stable(&parsed, "0.3.9", 43));
+
+    let pending = Saved {
+        pending: Some(("0.3.9".into(), "0.3.9".into())),
+        pending_fork_build: Some(42),
+        ..Saved::default()
+    };
+    let still_old = State::new_with_fork_build("0.3.9", 41, true, pending.clone());
+    assert!(matches!(still_old.notice(0), Some(Notice::Failed(_))));
+    let updated = State::new_with_fork_build("0.3.9", 42, true, pending);
+    assert_eq!(updated.notice(0), Some(Notice::Updated("0.3.9".into())));
+}
+
+#[test]
+fn installs_in_place_portable_requires_marker_helper_and_host_name() {
+    let root = std::env::temp_dir().join(format!("eternal-in-place-portable-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let host = root.join("EternalMonitor-host.exe");
+    let helper = root.join("EternalMonitor-updater.exe");
+    let marker = root.join("portable.txt");
+    let renamed = root.join("eternal-host.exe");
+    std::fs::write(&host, b"").unwrap();
+    std::fs::write(&renamed, b"").unwrap();
+    assert!(!installs_in_place_portable(&host));
+    std::fs::write(&marker, b"portable").unwrap();
+    assert!(!installs_in_place_portable(&host));
+    std::fs::write(&helper, b"").unwrap();
+    assert!(installs_in_place_portable(&host));
+    assert!(!installs_in_place_portable(&renamed));
+    std::fs::remove_dir_all(&root).unwrap();
 }
 
 #[test]

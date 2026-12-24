@@ -172,6 +172,7 @@ fn extract_archive(archive_file: &File, staged_dir: &Path) -> Result<Vec<PathBuf
         }
         let method = le_u16(&cd, pos + 10).ok_or("truncated CD entry")?;
         let comp_size = le_u32(&cd, pos + 20).ok_or("truncated CD entry")? as usize;
+        let uncomp_size = le_u32(&cd, pos + 24).ok_or("truncated CD entry")? as usize;
         let name_len = le_u16(&cd, pos + 28).ok_or("truncated CD entry")? as usize;
         let extra_len = le_u16(&cd, pos + 30).ok_or("truncated CD entry")? as usize;
         let comment_len = le_u16(&cd, pos + 32).ok_or("truncated CD entry")? as usize;
@@ -221,6 +222,12 @@ fn extract_archive(archive_file: &File, staged_dir: &Path) -> Result<Vec<PathBuf
                 .map_err(|e| format!("cannot inflate {raw_name}: {e:?}"))?,
             other => return Err(format!("unsupported zip compression method {other} for {raw_name}")),
         };
+        if decoded.len() != uncomp_size {
+            return Err(format!(
+                "size mismatch for {raw_name}: expected {uncomp_size}, got {}",
+                decoded.len()
+            ));
+        }
 
         if let Some(parent) = dest.parent() {
             fs::create_dir_all(parent)
@@ -478,6 +485,92 @@ mod tests {
             fs::read(app_dir.join(PORTABLE_MARKER)).unwrap(),
             b"my-marker"
         );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn apply_portable_zip_extracts_deflate_compressed_entries() {
+        let root = temp_dir("deflate");
+        let app_dir = root.join("app");
+        let upd_dir = root.join("upd");
+        fs::create_dir_all(&app_dir).unwrap();
+        fs::create_dir_all(&upd_dir).unwrap();
+        fs::write(app_dir.join(HOST_EXE), b"old").unwrap();
+
+        let payload = b"deflated-portable-host-binary-payload-repeated-repeated-repeated";
+        let compressed = miniz_oxide::deflate::compress_to_vec(payload, 6);
+        let name_bytes = HOST_EXE.as_bytes();
+        let mut out = Vec::new();
+        let mut cd = Vec::new();
+        let local_off = 0u32;
+        out.extend_from_slice(&0x0403_4B50u32.to_le_bytes());
+        out.extend_from_slice(&20u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&8u16.to_le_bytes()); // deflate
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&(compressed.len() as u32).to_le_bytes());
+        out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        out.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(name_bytes);
+        out.extend_from_slice(&compressed);
+
+        cd.extend_from_slice(&0x0201_4B50u32.to_le_bytes());
+        cd.extend_from_slice(&20u16.to_le_bytes());
+        cd.extend_from_slice(&20u16.to_le_bytes());
+        cd.extend_from_slice(&0u16.to_le_bytes());
+        cd.extend_from_slice(&8u16.to_le_bytes()); // deflate
+        cd.extend_from_slice(&0u16.to_le_bytes());
+        cd.extend_from_slice(&0u16.to_le_bytes());
+        cd.extend_from_slice(&0u32.to_le_bytes());
+        cd.extend_from_slice(&(compressed.len() as u32).to_le_bytes());
+        cd.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        cd.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+        cd.extend_from_slice(&0u16.to_le_bytes());
+        cd.extend_from_slice(&0u16.to_le_bytes());
+        cd.extend_from_slice(&0u16.to_le_bytes());
+        cd.extend_from_slice(&0u16.to_le_bytes());
+        cd.extend_from_slice(&0u32.to_le_bytes());
+        cd.extend_from_slice(&local_off.to_le_bytes());
+        cd.extend_from_slice(name_bytes);
+
+        let cd_off = out.len() as u32;
+        let cd_size = cd.len() as u32;
+        out.extend_from_slice(&cd);
+        out.extend_from_slice(&0x0605_4B50u32.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&1u16.to_le_bytes());
+        out.extend_from_slice(&1u16.to_le_bytes());
+        out.extend_from_slice(&cd_size.to_le_bytes());
+        out.extend_from_slice(&cd_off.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+
+        let zip_path = upd_dir.join("deflate.zip");
+        fs::write(&zip_path, out).unwrap();
+        let archive = File::open(&zip_path).unwrap();
+        let args = HelperArgs {
+            installer: zip_path,
+            sha256: "0".repeat(64),
+            app: app_dir.join(HOST_EXE),
+            app_args: Vec::new(),
+            host_pid: 0,
+            log: upd_dir.join("update.log"),
+            portable: true,
+        };
+        let mut logs = Vec::new();
+        let res = apply_portable_zip(&args, &archive, &mut |line| logs.push(line.to_string()));
+        assert_eq!(
+            res,
+            UpdateResult::Setup {
+                exit: 0,
+                files_in_use: false
+            },
+            "{logs:?}"
+        );
+        assert_eq!(fs::read(app_dir.join(HOST_EXE)).unwrap(), payload);
         fs::remove_dir_all(root).unwrap();
     }
 

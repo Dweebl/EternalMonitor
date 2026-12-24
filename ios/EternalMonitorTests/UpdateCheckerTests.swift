@@ -283,6 +283,26 @@ final class UpdateCheckerTests: XCTestCase {
         XCTAssertEqual(checker.joinURL, UpdateChecker.joinURL)
     }
 
+    @MainActor
+    func testForkManifestAndReleaseURL() throws {
+        XCTAssertEqual(
+            UpdateChecker.manifestURL.absoluteString,
+            "https://raw.githubusercontent.com/Dweebl/EternalMonitor/fork-manifest/latest.json"
+        )
+        XCTAssertEqual(
+            UpdateChecker.joinURL.absoluteString,
+            "https://github.com/Dweebl/EternalMonitor/releases"
+        )
+        let suite = "UpdateCheckerTests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let validRelease = "https://github.com/Dweebl/EternalMonitor/releases/tag/v0.3.9-fork.42"
+        let data = Data(#"{"schema":1,"ipad":{"version":"0.3.9","build":42,"testflight":"\#(validRelease)"}}"#.utf8)
+        let checker = UpdateChecker(defaults: defaults, source: .injected(data), installed: InstalledApp(version: "0.3.9", build: 1))
+        checker.checkIfDue()
+        XCTAssertEqual(checker.joinURL.absoluteString, validRelease)
+    }
+
     func testVersionMismatchNamesTheOlderSide() {
         XCTAssertNil(VersionMismatch.classify(hostProtocol: 2, iPadMin: 2, iPadMax: 2))
         XCTAssertEqual(VersionMismatch.classify(hostProtocol: 3, iPadMin: 2, iPadMax: 2), .iPadOlder)

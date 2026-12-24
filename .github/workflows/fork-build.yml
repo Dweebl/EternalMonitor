@@ -172,7 +172,7 @@ jobs:
   ios-ipa:
     needs: changes
     if: needs.changes.outputs.ios == 'true'
-    runs-on: macos-15-intel
+    runs-on: macos-15
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -182,10 +182,10 @@ jobs:
       - name: Select Xcode
         run: |
           ls -d /Applications/Xcode*.app || true
-          if [ -d /Applications/Xcode_26.3.app/Contents/Developer ]; then
-            echo "DEVELOPER_DIR=/Applications/Xcode_26.3.app/Contents/Developer" >> "$GITHUB_ENV"
-          elif [ -d /Applications/Xcode_16.4.app/Contents/Developer ]; then
+          if [ -d /Applications/Xcode_16.4.app/Contents/Developer ]; then
             echo "DEVELOPER_DIR=/Applications/Xcode_16.4.app/Contents/Developer" >> "$GITHUB_ENV"
+          elif [ -d /Applications/Xcode_26.3.app/Contents/Developer ]; then
+            echo "DEVELOPER_DIR=/Applications/Xcode_26.3.app/Contents/Developer" >> "$GITHUB_ENV"
           else
             echo "DEVELOPER_DIR=$(xcode-select -p)" >> "$GITHUB_ENV"
           fi
@@ -243,7 +243,7 @@ jobs:
   ios-tests:
     needs: changes
     if: needs.changes.outputs.ios_tests == 'true'
-    runs-on: macos-15-intel
+    runs-on: macos-15
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -253,10 +253,10 @@ jobs:
       - name: Select Xcode
         run: |
           ls -d /Applications/Xcode*.app || true
-          if [ -d /Applications/Xcode_26.3.app/Contents/Developer ]; then
-            echo "DEVELOPER_DIR=/Applications/Xcode_26.3.app/Contents/Developer" >> "$GITHUB_ENV"
-          elif [ -d /Applications/Xcode_16.4.app/Contents/Developer ]; then
+          if [ -d /Applications/Xcode_16.4.app/Contents/Developer ]; then
             echo "DEVELOPER_DIR=/Applications/Xcode_16.4.app/Contents/Developer" >> "$GITHUB_ENV"
+          elif [ -d /Applications/Xcode_26.3.app/Contents/Developer ]; then
+            echo "DEVELOPER_DIR=/Applications/Xcode_26.3.app/Contents/Developer" >> "$GITHUB_ENV"
           else
             echo "DEVELOPER_DIR=$(xcode-select -p)" >> "$GITHUB_ENV"
           fi
@@ -391,6 +391,20 @@ jobs:
 
           python3 - <<PY
           import json, pathlib
+          has_ipa = pathlib.Path("artifacts/EternalMonitor-Unsigned.ipa").is_file()
+          existing = {}
+          latest_path = pathlib.Path("latest.json")
+          if latest_path.is_file():
+              try:
+                  existing = json.loads(latest_path.read_text(encoding="utf-8"))
+              except Exception:
+                  existing = {}
+          ipad_entry = {
+              "version": "${VERSION}",
+              "build": int("${FORK_BUILD}"),
+              "testflight": "${RELEASE_URL}",
+              "note": "EternalTouch fork build ${TAG} (unsigned IPA on GitHub Releases)."
+          } if has_ipa or "ipad" not in existing else existing["ipad"]
           manifest = {
               "schema": 1,
               "windows": {
@@ -400,14 +414,9 @@ jobs:
                   "sha256": "${PORTABLE_SHA}",
                   "note": "Portable fork build ${TAG} with native Windows multi-touch."
               },
-              "ipad": {
-                  "version": "${VERSION}",
-                  "build": int("${FORK_BUILD}"),
-                  "testflight": "${RELEASE_URL}",
-                  "note": "EternalTouch fork build ${TAG} (unsigned IPA on GitHub Releases)."
-              }
+              "ipad": ipad_entry,
           }
-          pathlib.Path("latest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+          latest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
           PY
 
           git add latest.json

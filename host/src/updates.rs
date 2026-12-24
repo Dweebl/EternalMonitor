@@ -1267,6 +1267,9 @@ struct Saved {
     popup: Option<(String, u64)>,
     /// Written just before Setup starts: `(from, to)`.
     pending: Option<(String, String)>,
+    /// Target fork build number when `pending` is a fork release.
+    #[serde(default)]
+    pending_fork_build: Option<u64>,
     /// Where the helper writes how that update ended.
     #[serde(default)]
     pending_result: Option<PathBuf>,
@@ -1358,6 +1361,7 @@ pub enum Command {
 
 pub struct State {
     current: String,
+    current_fork_build: u64,
     auto: bool,
     /// A Beta build also reads the Beta channel unless this is off
     /// (Settings).
@@ -1404,8 +1408,13 @@ enum Previous {
 /// Takes the update a previous run handed to Setup out of `saved`, logs how
 /// it ended, with the helper's result when it left one, and returns what the
 /// banner shows.
-fn take_pending(current: &str, saved: &mut Saved) -> Option<Previous> {
+fn take_pending(
+    current: &str,
+    current_fork_build: u64,
+    saved: &mut Saved,
+) -> Option<Previous> {
     let (from, to) = saved.pending.take()?;
+    let pending_fork_build = saved.pending_fork_build.take();
     let result = saved
         .pending_result
         .take()
@@ -1414,7 +1423,9 @@ fn take_pending(current: &str, saved: &mut Saved) -> Option<Previous> {
         Some(UpdateResult::Setup { exit, .. }) => Some(*exit),
         _ => None,
     };
-    if !newer(&to, current) {
+    let same_version_older_build =
+        to == current && pending_fork_build.is_some_and(|target| target > current_fork_build);
+    if !newer(&to, current) && !same_version_older_build {
         // Setup replaces the app before its last steps, so the new version
         // can run after Setup failed.
         return Some(match exit {
@@ -1500,7 +1511,7 @@ static PREVIOUS: Mutex<Option<Previous>> = parking_lot::const_mutex(None);
 pub fn report_previous_update() {
     let path = state_path();
     let mut saved = load(path.as_deref());
-    if let Some(previous) = take_pending(env!("CARGO_PKG_VERSION"), &mut saved) {
+    if let Some(previous) = take_pending(env!("CARGO_PKG_VERSION"), current_fork_build(), &mut saved) {
         save(path.as_deref(), &saved);
         *PREVIOUS.lock() = Some(previous);
     }
@@ -1509,14 +1520,26 @@ pub fn report_previous_update() {
 impl State {
     #[cfg(test)]
     fn new(current: &str, auto: bool, saved: Saved) -> Self {
-        Self::resume(current, auto, saved, None)
+        Self::resume(current, 0, auto, saved, None)
+    }
+
+    #[cfg(test)]
+    fn new_with_fork_build(current: &str, fork_build: u64, auto: bool, saved: Saved) -> Self {
+        Self::resume(current, fork_build, auto, saved, None)
     }
 
     /// `previous`: what [`report_previous_update`] already took out of
     /// `saved`. Anything still pending is taken here.
-    fn resume(current: &str, auto: bool, saved: Saved, previous: Option<Previous>) -> Self {
+    fn resume(
+        current: &str,
+        current_fork_build: u64,
+        auto: bool,
+        saved: Saved,
+        previous: Option<Previous>,
+    ) -> Self {
         let mut state = Self {
             current: current.into(),
+            current_fork_build,
             auto,
             beta_updates: true,
             manual_check: false,
@@ -1541,7 +1564,7 @@ impl State {
             }
         }
         // A previous run started Setup. The relaunched version tells us how it went.
-        match previous.or_else(|| take_pending(current, &mut state.saved)) {
+        match previous.or_else(|| take_pending(current, current_fork_build, &mut state.saved)) {
             Some(Previous::Updated) => state.updated = Some(state.current.clone()),
             Some(Previous::Incomplete(message)) => state.incomplete = Some(message),
             Some(Previous::Failed(message)) => state.phase = Phase::Failed(message),
@@ -1568,7 +1591,7 @@ impl State {
             .saved
             .latest
             .as_ref()
-            .filter(|latest| newer_fork_stable(latest, &self.current, current_fork_build()));
+            .filter(|latest| newer_fork_stable(latest, &self.current, self.current_fork_build));
         let beta = self.saved.beta.as_ref().filter(|beta| {
             self.beta_channel() && beta.is_beta() && newer(&beta.version, &self.current)
         });
@@ -1967,6 +1990,7 @@ impl State {
         self.gate.claim(Handoff::Update).ok()?;
         self.phase = Phase::Installing;
         self.saved.pending = Some((self.current.clone(), release.version.clone()));
+        self.saved.pending_fork_build = release.fork_build;
         self.saved.pending_result = path
             .parent()
             .map(|dir| dir.join(eternal_updater::RESULT_FILE));
@@ -1980,6 +2004,7 @@ impl State {
             self.phase = Phase::Queued(Some(path));
             self.idle_since = None;
             self.saved.pending = None;
+            self.saved.pending_fork_build = None;
             self.saved.pending_result = None;
             self.gate.release(Handoff::Update);
         }
@@ -1996,6 +2021,7 @@ impl State {
         tracing::warn!(%error, "Could not start the update");
         self.close = false;
         self.saved.pending = None;
+        self.saved.pending_fork_build = None;
         self.saved.pending_result = None;
         self.phase = Phase::Failed(error.message().into());
         self.gate.release(Handoff::Update);
@@ -2230,6 +2256,7 @@ impl Updater {
         let saved = load(path.as_deref());
         let mut state = State::resume(
             env!("CARGO_PKG_VERSION"),
+            current_fork_build(),
             auto,
             saved,
             PREVIOUS.lock().take(),
