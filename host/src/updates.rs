@@ -1075,13 +1075,13 @@ fn installs_in_place(exe: &Path, install_dir: Option<&Path>) -> bool {
 /// Setup's uninstall entry for a per-machine 64-bit install. The .iss writes
 /// `AppId={{...}}`, and Inno unescapes only the `{{`, so every installed
 /// AppId ends in `}}`.
-#[cfg(any(windows, test))]
+#[cfg(test)]
 const UNINSTALL_KEY: &str =
     "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{B7E6F2C4-3A91-4E0D-9C2A-ETERNALMONITOR}}_is1";
 
 /// The folder Setup reads from its uninstall entry to install an update into.
 /// `None` when EternalMonitor was never installed.
-#[cfg(windows)]
+#[cfg(all(windows, test))]
 fn install_dir() -> Option<PathBuf> {
     use std::os::windows::ffi::OsStringExt;
     use windows::core::{w, PCWSTR};
@@ -1107,7 +1107,7 @@ fn install_dir() -> Option<PathBuf> {
     Some(std::ffi::OsString::from_wide(&value[..length]).into())
 }
 
-#[cfg(not(windows))]
+#[cfg(all(not(windows), test))]
 fn install_dir() -> Option<PathBuf> {
     None
 }
