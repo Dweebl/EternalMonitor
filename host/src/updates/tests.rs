@@ -2112,7 +2112,7 @@ fn a_failed_update_is_logged_and_explained_from_the_helper_s_result() {
 #[test]
 fn the_launch_reports_a_previous_update_once_before_the_window() {
     let (mut saved, dir) = pending_saved("0.3.4", "0.3.5", Some("setup_exit=5\n"));
-    let previous = take_pending("0.3.4", &mut saved);
+    let previous = take_pending("0.3.4", 0, &mut saved);
     assert!(matches!(&previous, Some(Previous::Failed(m)) if m.contains("cancelled")));
     assert_eq!(
         (saved.pending.clone(), saved.pending_result.clone()),
@@ -2120,7 +2120,7 @@ fn the_launch_reports_a_previous_update_once_before_the_window() {
     );
     // The window's state shows what the launch took, and logs nothing again.
     let mut state = None;
-    let log = logged(|| state = Some(State::resume("0.3.4", true, saved, previous)));
+    let log = logged(|| state = Some(State::resume("0.3.4", 0, true, saved, previous)));
     assert!(!log.contains("Update did not finish"), "{log}");
     assert!(failed_message(&state.unwrap()).contains("cancelled"));
     std::fs::remove_dir_all(dir).unwrap();
