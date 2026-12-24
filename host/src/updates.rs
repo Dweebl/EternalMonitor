@@ -1082,6 +1082,7 @@ const UNINSTALL_KEY: &str =
 /// The folder Setup reads from its uninstall entry to install an update into.
 /// `None` when EternalMonitor was never installed.
 #[cfg(all(windows, test))]
+#[allow(dead_code)]
 fn install_dir() -> Option<PathBuf> {
     use std::os::windows::ffi::OsStringExt;
     use windows::core::{w, PCWSTR};
@@ -1108,6 +1109,7 @@ fn install_dir() -> Option<PathBuf> {
 }
 
 #[cfg(all(not(windows), test))]
+#[allow(dead_code)]
 fn install_dir() -> Option<PathBuf> {
     None
 }
