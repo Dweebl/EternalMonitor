@@ -4,6 +4,9 @@ on:
   push:
     branches:
       - feat/native-windows-touch
+  pull_request:
+    branches:
+      - feat/native-windows-touch
   workflow_dispatch:
     inputs:
       target:
@@ -43,15 +46,15 @@ jobs:
 
       - name: Detect changed paths
         id: filter
-        if: github.event_name == 'push'
+        if: github.event_name == 'push' || github.event_name == 'pull_request'
         uses: dorny/paths-filter@v3
         with:
           filters: |
             windows:
               - 'host/**'
               - 'proto/**'
-              - 'installer/**'
-              - 'scripts/build-installer.ps1'
+              - 'updater/**'
+              - 'installer/scripts/**'
               - 'scripts/package.ps1'
               - 'Cargo.toml'
               - 'Cargo.lock'
@@ -95,6 +98,7 @@ jobs:
     runs-on: windows-2022
     env:
       LIBCLANG_PATH: C:\Program Files\LLVM\bin
+      ETERNAL_FORK_BUILD: ${{ github.run_number }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -130,40 +134,25 @@ jobs:
       - name: Rust cache
         uses: Swatinem/rust-cache@v2
 
-      - name: Lint proto and host
-        run: cargo clippy -p eternal-wire -p eternal-host --all-targets --locked -- -D warnings
+      - name: Lint proto, updater, and host
+        run: cargo clippy -p eternal-wire -p eternal-updater -p eternal-host --all-targets --locked -- -D warnings
 
       - name: Run unit tests
         env:
           ETERNAL_AMF_TEST: fallback
         run: |
           cargo test -p eternal-wire --locked
+          cargo test -p eternal-updater --locked
           cargo test -p eternal-host --locked
-
-      - name: Download pinned VDD and LICENSE
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force -Path "installer\vendor\vdd" | Out-Null
-          $vddUrl = "https://github.com/VirtualDrivers/Virtual-Display-Driver/releases/download/25.5.2/Virtual.Display.Driver-v25.05.03-setup-x64.exe"
-          $vddPath = "installer\vendor\vdd\Virtual.Display.Driver-v25.05.03-setup-x64.exe"
-          Invoke-WebRequest -Uri $vddUrl -OutFile $vddPath
-          $actualHash = (Get-FileHash -Path $vddPath -Algorithm SHA256).Hash.ToLowerInvariant()
-          $expectedHash = "ca10b85babecfb636c85b3f04d2306968d4f940dd3dd35767f866207bfba846e"
-          if ($actualHash -ne $expectedHash) {
-            throw "VDD SHA-256 mismatch: expected $expectedHash, got $actualHash"
-          }
-          $licenseUrl = "https://raw.githubusercontent.com/VirtualDrivers/Virtual-Display-Driver/25.5.2/LICENSE"
-          Invoke-WebRequest -Uri $licenseUrl -OutFile "installer\vendor\vdd\LICENSE-VirtualDisplayDriver.txt"
-
-      - name: Install Inno Setup
-        run: choco install innosetup -y --no-progress
 
       - name: Build release binaries
         run: cargo build --release --locked -p eternal-host -p eternal-updater
 
-      - name: Build Windows installer
+      - name: Verify updater helper DLL imports
         shell: pwsh
-        run: .\scripts\build-installer.ps1
+        run: |
+          $env:EM_UPDATER_EXE = (Resolve-Path "target\release\eternal-updater.exe").Path
+          cargo test -p eternal-updater --test imports --locked
 
       - name: Build Windows portable zip
         shell: pwsh
@@ -172,13 +161,6 @@ jobs:
           $zip = Get-ChildItem "build\out\EternalMonitor-v*-windows-portable.zip" | Sort-Object LastWriteTime -Descending | Select-Object -First 1
           if (-not $zip) { throw "Portable zip not found in build\out" }
           Copy-Item $zip.FullName "build\out\EternalMonitor-Windows-Portable.zip" -Force
-
-      - name: Upload Windows installer artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: eternalmonitor-windows-installer
-          path: build\out\EternalMonitor-Setup.exe
-          if-no-files-found: error
 
       - name: Upload Windows portable artifact
         uses: actions/upload-artifact@v4
@@ -231,6 +213,7 @@ jobs:
             -configuration Release \
             -archivePath "$PWD/build/EternalMonitor.xcarchive" \
             -destination "generic/platform=iOS" \
+            CURRENT_PROJECT_VERSION="${{ github.run_number }}" \
             DEVELOPMENT_TEAM="" \
             CODE_SIGN_STYLE=Manual \
             CODE_SIGNING_ALLOWED=NO \
@@ -318,26 +301,26 @@ jobs:
             -only-testing:EternalMonitorTests/TouchRelayMachineTests \
             -only-testing:EternalMonitorTests/PencilRelayTests \
             -only-testing:EternalMonitorTests/WireProtocolGoldenTests \
+            -only-testing:EternalMonitorTests/UpdateCheckerTests \
             CODE_SIGNING_ALLOWED=YES \
             CODE_SIGN_IDENTITY=-
 
-  publish-rolling-release:
-    needs: [changes, windows-build, ios-ipa]
+  publish-fork-release:
+    needs: [changes, windows-build, ios-ipa, ios-tests]
     if: |
       !failure() && !cancelled() &&
+      github.event_name != 'pull_request' &&
       needs.changes.result == 'success' &&
-      (needs.windows-build.result == 'success' || needs.ios-ipa.result == 'success')
+      needs.windows-build.result == 'success'
     runs-on: ubuntu-latest
     steps:
-      - name: Download Windows installer
-        if: needs.windows-build.result == 'success'
-        uses: actions/download-artifact@v4
+      - name: Checkout repository
+        uses: actions/checkout@v4
         with:
-          name: eternalmonitor-windows-installer
-          path: artifacts
+          fetch-depth: 0
+          ref: ${{ github.event_name == 'workflow_call' && 'feat/native-windows-touch' || github.ref }}
 
       - name: Download Windows portable zip
-        if: needs.windows-build.result == 'success'
         uses: actions/download-artifact@v4
         with:
           name: eternalmonitor-windows-portable
@@ -350,51 +333,83 @@ jobs:
           name: eternalmonitor-ios-ipa
           path: artifacts
 
-      - name: Publish rolling pre-release
+      - name: Publish versioned fork release and update fork-manifest
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          mkdir -p artifacts
-          RELEASE_EXISTS=false
-          if gh release view native-touch-latest -R "${{ github.repository }}" >/dev/null 2>&1; then
-            RELEASE_EXISTS=true
-            gh release download native-touch-latest -R "${{ github.repository }}" \
-              -p "checksums.txt" -D /tmp --clobber || true
-          fi
+          set -euo pipefail
+          VERSION=$(python3 -c "import pathlib,re; t=pathlib.Path('host/Cargo.toml').read_text(); print(re.search(r'^version\s*=\s*\"([^\"]+)\"', t, re.M).group(1))")
+          FORK_BUILD="${{ github.run_number }}"
+          TAG="v${VERSION}-fork.${FORK_BUILD}"
+          RELEASE_URL="https://github.com/${{ github.repository }}/releases/tag/${TAG}"
+          PORTABLE_URL="https://github.com/${{ github.repository }}/releases/download/${TAG}/EternalMonitor-Windows-Portable.zip"
 
           cd artifacts
           : > checksums.txt
-          UPLOAD_FILES=(checksums.txt)
+          UPLOAD_FILES=(checksums.txt EternalMonitor-Windows-Portable.zip)
+          PORTABLE_SHA=$(sha256sum EternalMonitor-Windows-Portable.zip | awk '{print $1}')
+          sha256sum EternalMonitor-Windows-Portable.zip >> checksums.txt
 
-          for ASSET in EternalMonitor-Setup.exe EternalMonitor-Windows-Portable.zip EternalMonitor-Unsigned.ipa; do
-            if [ -f "$ASSET" ]; then
-              sha256sum "$ASSET" >> checksums.txt
-              UPLOAD_FILES+=("$ASSET")
-            elif [ -f /tmp/checksums.txt ]; then
-              grep "  $ASSET$" /tmp/checksums.txt >> checksums.txt || true
-            fi
-          done
+          if [ -f EternalMonitor-Unsigned.ipa ]; then
+            sha256sum EternalMonitor-Unsigned.ipa >> checksums.txt
+            UPLOAD_FILES+=(EternalMonitor-Unsigned.ipa)
+          fi
 
           NOTES=$(cat <<EOF
-          Rolling pre-release build from \`feat/native-windows-touch\` (${{ github.sha }}).
+          Fork portable release \`${TAG}\` built from \`feat/native-windows-touch\` (${{ github.sha }}).
 
-          ### SHA-256 Checksums
+          **EternalMonitor-Windows-Portable.zip SHA-256:**
+          \`\`\`
+          ${PORTABLE_SHA}
+          \`\`\`
+
+          ### All SHA-256 Checksums
           \`\`\`
           $(cat checksums.txt)
           \`\`\`
           EOF
           )
 
-          if [ "$RELEASE_EXISTS" = "true" ]; then
-            gh release upload native-touch-latest -R "${{ github.repository }}" \
-              "${UPLOAD_FILES[@]}" --clobber
-            gh release edit native-touch-latest -R "${{ github.repository }}" \
-              --prerelease --notes "$NOTES"
+          gh release create "$TAG" -R "${{ github.repository }}" \
+            "${UPLOAD_FILES[@]}" \
+            --target "${{ github.sha }}" \
+            --title "EternalMonitor ${TAG} (Portable Fork)" \
+            --notes "$NOTES"
+
+          # Publish fork-manifest/latest.json LAST so clients never see an
+          # update before the release assets are live and verifiable.
+          cd "$GITHUB_WORKSPACE"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if git ls-remote --exit-code --heads origin fork-manifest >/dev/null 2>&1; then
+            git fetch origin fork-manifest
+            git checkout -B fork-manifest origin/fork-manifest
           else
-            gh release create native-touch-latest -R "${{ github.repository }}" \
-              "${UPLOAD_FILES[@]}" \
-              --target "${{ github.sha }}" \
-              --prerelease \
-              --title "Native Touch Latest (Rolling)" \
-              --notes "$NOTES"
+            git checkout --orphan fork-manifest
+            git rm -rf . >/dev/null 2>&1 || true
           fi
+
+          python3 - <<PY
+          import json, pathlib
+          manifest = {
+              "schema": 1,
+              "windows": {
+                  "version": "${VERSION}",
+                  "fork_build": int("${FORK_BUILD}"),
+                  "installer": "${PORTABLE_URL}",
+                  "sha256": "${PORTABLE_SHA}",
+                  "note": "Portable fork build ${TAG} with native Windows multi-touch."
+              },
+              "ipad": {
+                  "version": "${VERSION}",
+                  "build": int("${FORK_BUILD}"),
+                  "testflight": "${RELEASE_URL}",
+                  "note": "EternalTouch fork build ${TAG} (unsigned IPA on GitHub Releases)."
+              }
+          }
+          pathlib.Path("latest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+          PY
+
+          git add latest.json
+          git commit -m "chore(manifest): publish ${TAG}"
+          git push origin fork-manifest

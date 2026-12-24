@@ -208,8 +208,8 @@ struct UpdatePopupModel: Equatable {
 @MainActor
 final class UpdateChecker: ObservableObject {
     static let shared = UpdateChecker()
-    nonisolated static let manifestURL = URL(string: "https://eternalmonitor.dev/latest.json")!
-    nonisolated static let joinURL = URL(string: "https://testflight.apple.com/join/ppc9QfXc")!
+    nonisolated static let manifestURL = URL(string: "https://raw.githubusercontent.com/Dweebl/EternalMonitor/fork-manifest/latest.json")!
+    nonisolated static let joinURL = URL(string: "https://github.com/Dweebl/EternalMonitor/releases")!
     static let checkInterval: TimeInterval = 4 * 60 * 60
 
     private enum Key {
@@ -354,10 +354,12 @@ final class UpdateChecker: ObservableObject {
         return pc < newest
     }
 
-    /// The TestFlight invite named by the manifest, or the public link.
+    /// The release or TestFlight invite named by the manifest, or the fork releases page.
     var joinURL: URL {
         if let link = available?.testflight, let url = URL(string: link),
-           url.scheme == "https", url.host == "testflight.apple.com" {
+           url.scheme == "https",
+           (url.host == "testflight.apple.com"
+                || (url.host == "github.com" && url.path.hasPrefix("/Dweebl/EternalMonitor/"))) {
             return url
         }
         return Self.joinURL

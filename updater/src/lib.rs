@@ -25,6 +25,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+pub mod portable;
 pub mod sha256;
 #[cfg(windows)]
 pub mod win;
@@ -148,6 +149,9 @@ pub struct HelperArgs {
     pub app_args: Vec<OsString>,
     pub host_pid: u32,
     pub log: PathBuf,
+    /// When `true`, `installer` is a portable ZIP extracted in place instead
+    /// of an Inno Setup executable.
+    pub portable: bool,
 }
 
 impl HelperArgs {
@@ -168,6 +172,9 @@ impl HelperArgs {
             args.push("--app-arg".into());
             args.push(arg.clone());
         }
+        if self.portable {
+            args.push("--portable".into());
+        }
         args
     }
 
@@ -176,7 +183,12 @@ impl HelperArgs {
         let (mut installer, mut sha256, mut app, mut host_pid, mut log) =
             (None, None, None, None, None);
         let mut app_args = Vec::new();
+        let mut portable = false;
         while let Some(name) = args.next() {
+            if name.to_str() == Some("--portable") {
+                portable = true;
+                continue;
+            }
             let value = args
                 .next()
                 .ok_or_else(|| format!("{name:?} needs a value"))?;
@@ -201,6 +213,7 @@ impl HelperArgs {
             app_args,
             host_pid: host_pid.ok_or("--host-pid is required")?,
             log: log.ok_or("--log is required")?,
+            portable,
         })
     }
 }
@@ -307,6 +320,19 @@ fn run_with(args: HelperArgs, out: &mut dyn Write, host_exit_wait: Duration) -> 
                     "another EternalMonitor process did not close; not installing".to_string(),
                 ))
             }
+        }
+        if args.portable {
+            let mut notes = Vec::new();
+            let res = portable::apply_portable_zip(&args, &installer.file, &mut |line| {
+                notes.push(line.to_string());
+            });
+            for note in notes {
+                log.note(&note);
+            }
+            return Ok(match res {
+                UpdateResult::Setup { exit, .. } => exit,
+                UpdateResult::Skipped(_) => 1,
+            });
         }
         run_setup(&args, &installer.file).map_err(|error| (reason::SETUP_NOT_STARTED, error))
     }));
@@ -643,8 +669,12 @@ mod tests {
             app_args: vec!["9877".into(), "--log".into(), "".into()],
             host_pid: 42,
             log: PathBuf::from("update.log"),
+            portable: false,
         };
         assert_eq!(HelperArgs::parse(args.to_args()), Ok(args.clone()));
+        let mut portable_args = args.clone();
+        portable_args.portable = true;
+        assert_eq!(HelperArgs::parse(portable_args.to_args()), Ok(portable_args));
         let mut bad = args.to_args();
         bad[3] = "abc".into();
         assert!(HelperArgs::parse(bad).is_err());
@@ -763,6 +793,7 @@ mod tests {
             app_args: Vec::new(),
             host_pid: old.id(),
             log: dir.join("update.log"),
+            portable: false,
         };
         let mut out = Vec::new();
         run_with(args.clone(), &mut out, Duration::from_millis(300));
@@ -843,6 +874,7 @@ touch '{d}/setup-ran'
             app_args: Vec::new(),
             host_pid: 0,
             log: dir.join("update.log"),
+            portable: false,
         };
         (dir, args)
     }

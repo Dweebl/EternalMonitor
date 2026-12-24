@@ -17,7 +17,7 @@ fn manifest(version: &str, installer: &str, sha256: &str) -> Vec<u8> {
 }
 
 fn production_installer(version: &str) -> String {
-    format!("https://github.com/sidebandstudio/EternalMonitor/releases/download/v{version}/EternalMonitor-Setup.exe")
+    format!("https://github.com/Dweebl/EternalMonitor/releases/download/v{version}/EternalMonitor-Windows-Portable.zip")
 }
 
 fn release(version: &str) -> Release {
@@ -28,6 +28,7 @@ fn release(version: &str) -> Release {
         recommended: true,
         note: None,
         rollout: None,
+        fork_build: None,
     }
 }
 
@@ -91,10 +92,10 @@ fn manifest_must_name_a_stable_github_installer_with_a_sha256() {
         manifest("0.3.2+build", &production_installer("0.3.2+build"), SHA),
         manifest("0.3", &production_installer("0.3"), SHA),
         manifest("0.3.2", &production_installer("0.3.1"), SHA),
-        manifest("0.3.2", "https://evil.example/EternalMonitor-Setup.exe", SHA),
+        manifest("0.3.2", "https://evil.example/EternalMonitor-Windows-Portable.zip", SHA),
         manifest(
             "0.3.2",
-            "http://github.com/sidebandstudio/EternalMonitor/releases/download/v0.3.2/EternalMonitor-Setup.exe",
+            "http://github.com/Dweebl/EternalMonitor/releases/download/v0.3.2/EternalMonitor-Windows-Portable.zip",
             SHA,
         ),
         manifest("0.3.2", &production_installer("0.3.2"), ""),
@@ -193,7 +194,7 @@ fn saved_state_from_before_the_popup_still_loads() {
 
 fn github(tag: &str, body: &str, url: &str, size: u64, extra: serde_json::Value) -> Vec<u8> {
     let mut asset = serde_json::json!({
-        "name": "EternalMonitor-Setup.exe", "size": size, "browser_download_url": url
+        "name": "EternalMonitor-Windows-Portable.zip", "size": size, "browser_download_url": url
     });
     if let Some(digest) = extra.get("digest") {
         asset["digest"] = digest.clone();
@@ -210,7 +211,7 @@ fn github(tag: &str, body: &str, url: &str, size: u64, extra: serde_json::Value)
 }
 
 fn body(sha: &str) -> String {
-    format!("EternalMonitor v0.3.2\n\n**EternalMonitor-Setup.exe SHA-256:**\n```\n{sha}\n```")
+    format!("EternalMonitor v0.3.2\n\n**EternalMonitor-Windows-Portable.zip SHA-256:**\n```\n{sha}\n```")
 }
 
 #[test]
@@ -311,10 +312,10 @@ fn the_published_release_body_carries_the_installer_hash() {
     }
     // The label comes before any other 64-digit hex the page might show.
     assert_eq!(template.matches("SHA-256").count(), 1);
-    assert!(template.contains("**EternalMonitor-Setup.exe SHA-256:**\n```\n{{SHA256}}\n```"));
+    assert!(template.contains("**EternalMonitor-Windows-Portable.zip SHA-256:**\n```\n{{SHA256}}\n```"));
     for words in [
         "**Recommended for Windows users.**",
-        "download **EternalMonitor-Setup.exe** below and run it",
+        "download **EternalMonitor-Windows-Portable.zip** below and run it",
         "It installs over your current version and keeps your settings.",
         "[EternalMonitor on the App Store](https://apps.apple.com/app/id6774838098)",
         "If you joined the beta, check TestFlight for updates.",
@@ -330,7 +331,7 @@ fn the_published_release_body_carries_the_installer_hash() {
 fn only_https_on_allowed_hosts_is_downloaded() {
     let endpoints = Endpoints::production();
     for url in [
-        "https://github.com/sidebandstudio/EternalMonitor/releases/download/v1/EternalMonitor-Setup.exe",
+        "https://github.com/Dweebl/EternalMonitor/releases/download/v1/EternalMonitor-Windows-Portable.zip",
         "https://objects.githubusercontent.com/x",
         "https://release-assets.githubusercontent.com/x?sig=1",
         "https://GitHub.com/x",
@@ -416,7 +417,7 @@ fn fake_release(published: &[u8], served: Vec<u8>, redirect: Option<&str>) -> (E
     let redirect = redirect.map(str::to_string);
     let api_sha = sha.clone();
     let base = serve(Box::new(move |base, path| {
-        let installer = format!("{base}/releases/download/v0.3.2/EternalMonitor-Setup.exe");
+        let installer = format!("{base}/releases/download/v0.3.2/EternalMonitor-Windows-Portable.zip");
         if path.ends_with("/releases/tags/v0.3.2") {
             let release = github(
                 "v0.3.2",
@@ -427,7 +428,7 @@ fn fake_release(published: &[u8], served: Vec<u8>, redirect: Option<&str>) -> (E
             );
             return (200, vec![], release);
         }
-        if path.ends_with("/EternalMonitor-Setup.exe") {
+        if path.ends_with("/EternalMonitor-Windows-Portable.zip") {
             let target = redirect.clone().unwrap_or_else(|| "/assets/blob".into());
             return (302, vec![("Location".into(), target)], Vec::new());
         }
@@ -439,7 +440,7 @@ fn fake_release(published: &[u8], served: Vec<u8>, redirect: Option<&str>) -> (E
     let endpoints = Endpoints::local(&base).unwrap();
     let release = Release {
         version: "0.3.2".into(),
-        installer: format!("{base}/releases/download/v0.3.2/EternalMonitor-Setup.exe"),
+        installer: format!("{base}/releases/download/v0.3.2/EternalMonitor-Windows-Portable.zip"),
         sha256: sha,
         ..release("0.3.2")
     };
@@ -549,7 +550,7 @@ fn manifest_is_fetched_from_the_configured_site() {
             vec![],
             manifest(
                 "0.3.2",
-                &format!("{base}/releases/download/v0.3.2/EternalMonitor-Setup.exe"),
+                &format!("{base}/releases/download/v0.3.2/EternalMonitor-Windows-Portable.zip"),
                 SHA,
             ),
         ),
@@ -1419,6 +1420,7 @@ fn helper_arguments_survive_windows_quoting() {
         app_args: Vec::new(),
         host_pid: 42,
         log: PathBuf::from(r"C:\Users\A B\x\"),
+        portable: false,
     };
     let line = helper_command_line(Path::new(r"C:\u\EternalMonitor-updater.exe"), &args);
     assert!(
@@ -1778,7 +1780,7 @@ fn the_failure_message_check_is_validated_and_bounded() {
             vec![],
             manifest(
                 "0.3.5",
-                &format!("{base}/releases/download/v0.3.5/EternalMonitor-Setup.exe"),
+                &format!("{base}/releases/download/v0.3.5/EternalMonitor-Windows-Portable.zip"),
                 SHA,
             ),
         ),
@@ -1803,12 +1805,12 @@ fn the_failure_message_check_is_validated_and_bounded() {
     let port = silent.local_addr().unwrap().port();
     let stuck = Endpoints::local(&format!("http://127.0.0.1:{port}")).unwrap();
     let lookup = FailureLookup {
-        saved: Some(release("0.3.9")),
+        saved: Some(release("99.0.0")),
         checks: true,
     };
     assert_eq!(
         lookup.saved_offer().describe(),
-        "Update offer on the failure message: offered version=0.3.9 source=saved fetch=failed"
+        "Update offer on the failure message: offered version=99.0.0 source=saved fetch=failed"
     );
     // Not before the deadline, and at it rather than at a later limit (the
     // failure message's 3 s FAILURE_CHECK, ureq's 10 s connect timeout) or
@@ -1821,7 +1823,7 @@ fn the_failure_message_check_is_validated_and_bounded() {
     let took = started.elapsed();
     assert_eq!(
         offer.describe(),
-        "Update offer on the failure message: offered version=0.3.9 source=saved fetch=failed"
+        "Update offer on the failure message: offered version=99.0.0 source=saved fetch=failed"
     );
     // The wait itself can end a moment early.
     assert!(
@@ -2164,7 +2166,7 @@ const BETA: &str = "0.3.5-beta.20261107.26";
 const OLD_BETA: &str = "0.3.5-beta.20261105.20";
 
 fn beta_installer() -> String {
-    "https://github.com/sidebandstudio/EternalMonitor/releases/download/beta/EternalMonitor-Setup-beta.exe".into()
+    "https://github.com/Dweebl/EternalMonitor/releases/download/beta/EternalMonitor-Setup-beta.exe".into()
 }
 
 fn beta(version: &str) -> Release {
@@ -2175,6 +2177,7 @@ fn beta(version: &str) -> Release {
         recommended: false,
         note: Some(BETA_NOTE.into()),
         rollout: None,
+        fork_build: None,
     }
 }
 
@@ -2355,7 +2358,7 @@ fn a_beta_with_a_missing_or_malformed_version_or_hash_is_refused() {
             &url,
             9,
             SHA,
-            serde_json::json!({ "asset": { "name": "EternalMonitor-Setup.exe" } }),
+            serde_json::json!({ "asset": { "name": "EternalMonitor-Windows-Portable.zip" } }),
         ),
         beta_github(
             &body,
@@ -2739,11 +2742,11 @@ fn serve_beta(site: Arc<Mutex<BetaSite>>) -> (Endpoints, Arc<std::sync::atomic::
                 vec![],
                 manifest(
                     "0.3.4",
-                    &format!("{base}/releases/download/v0.3.4/EternalMonitor-Setup.exe"),
+                    &format!("{base}/releases/download/v0.3.4/EternalMonitor-Windows-Portable.zip"),
                     SHA,
                 ),
             ),
-            "/repos/sidebandstudio/EternalMonitor/releases/tags/beta" => {
+            "/repos/Dweebl/EternalMonitor/releases/tags/beta" => {
                 counted.fetch_add(1, Ordering::SeqCst);
                 let sha = sha_of(&site.published);
                 let mut drop = Vec::new();

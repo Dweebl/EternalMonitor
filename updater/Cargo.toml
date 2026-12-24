@@ -8,6 +8,9 @@ publish = false
 # No C dependencies: the helper links the CRT statically (build.rs), so the
 # only DLLs it imports are Windows system libraries.
 
+[dependencies]
+miniz_oxide = { version = "0.8", default-features = false, features = ["with-alloc"] }
+
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 

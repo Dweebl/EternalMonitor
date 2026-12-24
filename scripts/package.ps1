@@ -55,6 +55,11 @@ Copy-Item "LICENSE" "$distDir\"
 Copy-Item "scripts\QUICKSTART.txt" "$distDir\"
 Copy-Item "host\assets\fonts\OFL.txt" "$distDir\Geist-OFL.txt"
 Copy-Item "host\assets\fonts\Noto-OFL.txt" "$distDir\Noto-OFL.txt"
+New-Item -ItemType Directory -Path "$distDir\scripts" -Force | Out-Null
+foreach ($s in @("vdd-toggle.ps1", "vdd-tasks-setup.ps1", "vdd-tasks-remove.ps1")) {
+    $src = Join-Path "installer\scripts" $s
+    if (Test-Path $src) { Copy-Item $src "$distDir\scripts\" }
+}
 New-Item -ItemType Directory -Path "$distDir\data" -Force | Out-Null
 @(
     "EternalMonitor Portable Mode"

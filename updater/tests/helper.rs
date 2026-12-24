@@ -47,6 +47,7 @@ fn case(name: &str, installer: &str) -> Case {
             app_args: Vec::new(),
             host_pid: host.id(),
             log: dir.join("update.log"),
+            portable: false,
         },
         dir,
         host,

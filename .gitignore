@@ -1,4 +1,7 @@
 .claude/
+.agent/
+.gemini/
+gha-creds-*.json
 CLAUDE.md
 CODEBASE.md
 .cargo/

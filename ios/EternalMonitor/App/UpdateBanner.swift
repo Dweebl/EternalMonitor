@@ -7,6 +7,10 @@ import UIKit
 enum TestFlightLink {
     static func open() {
         let join = UpdateChecker.shared.joinURL
+        guard join.host == "testflight.apple.com" else {
+            UIApplication.shared.open(join)
+            return
+        }
         var components = URLComponents(url: join, resolvingAgainstBaseURL: false)
         components?.scheme = "itms-beta"
         guard let app = components?.url else {

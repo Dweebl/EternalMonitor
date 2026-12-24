@@ -63,12 +63,12 @@ fn update_prompt(queued: bool, managed: bool, note: Option<&str>) -> (&'static s
     } else if queued {
         (
             "Update after streaming",
-            "Your iPad stays connected. When you stop streaming, Windows will ask for permission to install the update.",
+            "Your iPad stays connected. When you stop streaming, EternalMonitor will update in place and restart.",
         )
     } else {
         (
             "Update now",
-            "Windows will ask for permission, then EternalMonitor restarts.",
+            "EternalMonitor will close, update in place, and restart.",
         )
     };
     let detail = match note {
@@ -81,7 +81,7 @@ fn update_prompt(queued: bool, managed: bool, note: Option<&str>) -> (&'static s
 /// The popup's last line: what Update now does from here.
 pub(super) fn popup_hint(installs_in_place: bool) -> &'static str {
     if installs_in_place {
-        "Windows will ask for permission, then EternalMonitor restarts."
+        "EternalMonitor will close, update in place, and restart."
     } else {
         "Update now opens the download page."
     }
@@ -243,7 +243,7 @@ impl AnalyzerApp {
                 ACCENT,
                 Icon::Download,
                 &format!("Installing EternalMonitor {version}"),
-                "If Windows asks for permission, click Yes. EternalMonitor closes and opens again by itself.",
+                "EternalMonitor closes, updates in place, and opens again by itself.",
                 0.0,
                 |_| {},
             ),

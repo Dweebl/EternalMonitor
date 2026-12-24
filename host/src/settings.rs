@@ -356,7 +356,7 @@ impl SettingsFile {
 /// Returns `<exe_dir>/data` when running in single-folder portable mode
 /// (triggered by a `portable.txt` marker file or an existing `data` directory
 /// alongside the executable).
-fn portable_data_dir_for(exe: &Path) -> Option<PathBuf> {
+pub(crate) fn portable_data_dir_for(exe: &Path) -> Option<PathBuf> {
     let dir = exe.parent()?;
     if dir.join(PORTABLE_MARKER_FILE).is_file() || dir.join(PORTABLE_DATA_DIR).is_dir() {
         Some(dir.join(PORTABLE_DATA_DIR))

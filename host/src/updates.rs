@@ -26,9 +26,9 @@ use crate::handoff::{Gate, Handoff};
 use crate::remote_config::Rollout;
 
 /// Where people can always get the installer by hand.
-pub const WEBSITE_DOWNLOAD: &str = "https://eternalmonitor.dev/download.html";
+pub const WEBSITE_DOWNLOAD: &str = "https://github.com/Dweebl/EternalMonitor/releases";
 pub use eternal_updater::SETUP_FLAGS;
-const INSTALLER_NAME: &str = "EternalMonitor-Setup.exe";
+const INSTALLER_NAME: &str = "EternalMonitor-Windows-Portable.zip";
 /// The nightly's fixed release and its installer (scripts/nightly.py).
 const BETA_TAG: &str = "beta";
 const BETA_INSTALLER_NAME: &str = "EternalMonitor-Setup-beta.exe";
@@ -88,10 +88,12 @@ pub struct Endpoints {
 impl Endpoints {
     pub fn production() -> Self {
         Self {
-            manifest: "https://eternalmonitor.dev/latest.json".into(),
+            manifest:
+                "https://raw.githubusercontent.com/Dweebl/EternalMonitor/fork-manifest/latest.json"
+                    .into(),
             release_api:
-                "https://api.github.com/repos/sidebandstudio/EternalMonitor/releases/tags/".into(),
-            installer_prefix: "https://github.com/sidebandstudio/EternalMonitor/releases/download/"
+                "https://api.github.com/repos/Dweebl/EternalMonitor/releases/tags/".into(),
+            installer_prefix: "https://github.com/Dweebl/EternalMonitor/releases/download/"
                 .into(),
             download_hosts: vec![
                 "github.com".into(),
@@ -121,7 +123,7 @@ impl Endpoints {
         let host = parse_url(base)?.1;
         Some(Self {
             manifest: format!("{base}/latest.json"),
-            release_api: format!("{base}/repos/sidebandstudio/EternalMonitor/releases/tags/"),
+            release_api: format!("{base}/repos/Dweebl/EternalMonitor/releases/tags/"),
             installer_prefix: format!("{base}/releases/download/"),
             download_hosts: vec![host],
             https_only: false,
@@ -152,6 +154,38 @@ pub fn is_beta(version: &str) -> bool {
     semver::Version::parse(version).is_ok_and(|version| version.pre.as_str().starts_with("beta."))
 }
 
+/// Monotonic fork build number baked in by CI (`ETERNAL_FORK_BUILD`).
+/// Local unversioned builds report `0`.
+pub fn current_fork_build() -> u64 {
+    option_env!("ETERNAL_FORK_BUILD")
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0)
+}
+
+/// `true` when `candidate` is a newer stable release, or the same stable
+/// version with a strictly newer `fork_build`.
+pub fn newer_fork_stable(
+    candidate: &Release,
+    current_version: &str,
+    current_fork_build: u64,
+) -> bool {
+    if newer_stable(&candidate.version, current_version).is_some() {
+        return true;
+    }
+    let Some(cand_build) = candidate.fork_build.filter(|&b| b > 0) else {
+        return false;
+    };
+    let (Ok(mut c), Ok(mut cur)) = (
+        semver::Version::parse(&candidate.version),
+        semver::Version::parse(current_version),
+    ) else {
+        return false;
+    };
+    c.build = semver::BuildMetadata::EMPTY;
+    cur.build = semver::BuildMetadata::EMPTY;
+    c.pre.is_empty() && cur.pre.is_empty() && c == cur && cand_build > current_fork_build
+}
+
 /// Whether `candidate` is newer than `current` by semver, previews included.
 /// Build metadata is ignored; malformed versions are never newer.
 fn newer(candidate: &str, current: &str) -> bool {
@@ -179,6 +213,9 @@ pub struct Release {
     /// Missing means everyone at once.
     #[serde(default, deserialize_with = "Rollout::saved")]
     pub rollout: Option<Rollout>,
+    /// Monotonic fork build number for releases sharing the same `X.Y.Z`.
+    #[serde(default)]
+    pub fork_build: Option<u64>,
 }
 
 fn recommended() -> bool {
@@ -188,6 +225,14 @@ fn recommended() -> bool {
 impl Release {
     fn is_beta(&self) -> bool {
         is_beta(&self.version)
+    }
+
+    /// GitHub release tag for this release.
+    pub fn tag(&self) -> String {
+        match self.fork_build.filter(|&b| b > 0) {
+            Some(b) => format!("v{}-fork.{b}", self.version),
+            None => format!("v{}", self.version),
+        }
     }
 }
 
@@ -210,6 +255,8 @@ struct ManifestWindows {
     note: serde_json::Value,
     #[serde(default)]
     rollout: serde_json::Value,
+    #[serde(default)]
+    fork_build: serde_json::Value,
 }
 
 const MAX_NOTE_CHARS: usize = 200;
@@ -253,7 +300,12 @@ pub fn parse_manifest(data: &[u8], endpoints: &Endpoints) -> Result<Release, Upd
     if !is_sha256(&sha256) {
         return Err(bad("bad SHA-256"));
     }
-    let expected = format!("{}v{version}/{INSTALLER_NAME}", endpoints.installer_prefix);
+    let fork_build = windows.fork_build.as_u64().filter(|&b| b > 0);
+    let tag = match fork_build {
+        Some(b) => format!("v{version}-fork.{b}"),
+        None => format!("v{version}"),
+    };
+    let expected = format!("{}{tag}/{INSTALLER_NAME}", endpoints.installer_prefix);
     if windows.installer != expected {
         return Err(bad("unexpected installer URL"));
     }
@@ -264,6 +316,7 @@ pub fn parse_manifest(data: &[u8], endpoints: &Endpoints) -> Result<Release, Upd
         recommended: windows.recommended.as_bool().unwrap_or(true),
         note: short_note(windows.note.as_str()),
         rollout: Rollout::parse(&windows.rollout),
+        fork_build,
     })
 }
 
@@ -295,7 +348,7 @@ pub fn check_github_release(data: &[u8], release: &Release) -> Result<u64, Updat
     let unsafe_download = |why: &str| UpdateError::UnsafeDownload(why.into());
     let github: GithubRelease = serde_json::from_slice(data)
         .map_err(|error| UpdateError::BadManifest(error.to_string()))?;
-    if github.tag_name != format!("v{}", release.version) || github.draft || github.prerelease {
+    if github.tag_name != release.tag() || github.draft || github.prerelease {
         return Err(unsafe_download("release is not the published stable tag"));
     }
     let published = github
@@ -391,6 +444,7 @@ pub fn parse_beta(data: &[u8], endpoints: &Endpoints) -> Result<BetaListing, Upd
             recommended: false,
             note: Some(BETA_NOTE.into()),
             rollout: None,
+            fork_build: None,
         },
         size: installer.size,
         manifest: asset(BETA_MANIFEST_NAME)?.browser_download_url.clone(),
@@ -853,7 +907,7 @@ pub fn download(
         // The signed manifest is checked again, right before the download.
         check_beta_release(&verified_beta(endpoints)?, release)?
     } else {
-        let api = format!("{}v{}", endpoints.release_api, release.version);
+        let api = format!("{}{}", endpoints.release_api, release.tag());
         let github = get_json(&api, GITHUB_JSON)?;
         check_github_release(&github, release)?
     };
@@ -865,7 +919,7 @@ pub fn download(
     let dir = root.join(hex(&random));
     // A fresh folder: nothing another process prepared is reused.
     std::fs::create_dir(&dir).map_err(io)?;
-    let target = dir.join(format!("EternalMonitor-Setup-{}.exe", release.version));
+    let target = dir.join(format!("EternalMonitor-Windows-Portable-{}.zip", release.tag()));
     let partial = target.with_extension("part");
     let result = fetch_verified(endpoints, release, size, &partial, progress)
         .and_then(|()| std::fs::rename(&partial, &target).map_err(io));
@@ -991,11 +1045,24 @@ const INSTALLED_EXE: &str = "EternalMonitor-host.exe";
 /// renamed or self-built copy would come back as the old version, and Setup
 /// would point the firewall rules away from it; Update now opens the website
 /// for those.
+/// Portable-only fork: in-place self-update is enabled strictly for
+/// portable installs (`portable.txt` or `data/` beside `EternalMonitor-host.exe`)
+/// with a sibling `EternalMonitor-updater.exe`. Non-portable installs are deprecated.
+fn installs_in_place_portable(exe: &Path) -> bool {
+    let is_named_host = exe
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.eq_ignore_ascii_case(INSTALLED_EXE));
+    is_named_host
+        && crate::settings::portable_data_dir_for(exe).is_some()
+        && installed_helper(exe).is_some()
+}
+
+#[cfg(test)]
 fn installs_in_place(exe: &Path, install_dir: Option<&Path>) -> bool {
     let Some(install_dir) = install_dir else {
         return false;
     };
-    // Final paths where the files exist, so short (8.3) names are expanded.
     let plain = |path: &Path| {
         let path = crate::single_instance::canonical(path)
             .to_string_lossy()
@@ -1116,6 +1183,7 @@ fn start_install(setup: &Path, release: &Release) -> Result<(), UpdateError> {
         app_args: crate::relaunch::own_args(std::env::args_os().skip(1)),
         host_pid: std::process::id(),
         log: dir.join("update.log"),
+        portable: true,
     };
     spawn_helper(&helper, &held, &args)
 }
@@ -1498,7 +1566,7 @@ impl State {
             .saved
             .latest
             .as_ref()
-            .filter(|latest| newer_stable(&latest.version, &self.current).is_some());
+            .filter(|latest| newer_fork_stable(latest, &self.current, current_fork_build()));
         let beta = self.saved.beta.as_ref().filter(|beta| {
             self.beta_channel() && beta.is_beta() && newer(&beta.version, &self.current)
         });
@@ -2184,8 +2252,7 @@ impl Updater {
                 .name("updates".into())
                 .spawn(move || worker.run(rx))
         });
-        let in_place = std::env::current_exe()
-            .is_ok_and(|exe| installs_in_place(&exe, install_dir().as_deref()));
+        let in_place = std::env::current_exe().is_ok_and(|exe| installs_in_place_portable(&exe));
         Self {
             state,
             path,

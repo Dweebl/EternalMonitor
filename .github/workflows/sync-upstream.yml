@@ -2,17 +2,23 @@ name: Sync Upstream
 
 on:
   schedule:
-    - cron: '0 6 * * *'
+    - cron: '*/15 * * * *'
+  repository_dispatch:
+    types: [upstream-updated]
   workflow_dispatch:
 
 permissions:
   contents: write
+  pull-requests: write
+  issues: write
 
 jobs:
   sync-upstream:
     runs-on: ubuntu-latest
     outputs:
-      changed: ${{ steps.merge.outputs.changed }}
+      status: ${{ steps.merge.outputs.status }}
+      conflicts: ${{ steps.merge.outputs.conflicts }}
+      upstream_sha: ${{ steps.merge.outputs.upstream_sha }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -31,7 +37,20 @@ jobs:
           git fetch upstream main
           git fetch origin main feat/native-windows-touch
 
+      - name: Check if already up to date
+        id: check
+        run: |
+          UPSTREAM_SHA=$(git rev-parse upstream/main)
+          echo "upstream_sha=$UPSTREAM_SHA" >> "$GITHUB_OUTPUT"
+          if git merge-base --is-ancestor upstream/main origin/feat/native-windows-touch; then
+            echo "up_to_date=true" >> "$GITHUB_OUTPUT"
+            echo "Already up to date with upstream/main ($UPSTREAM_SHA)."
+          else
+            echo "up_to_date=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Fast-forward origin/main
+        if: steps.check.outputs.up_to_date == 'false'
         run: |
           git checkout -B main origin/main
           if git merge --ff-only upstream/main; then
@@ -43,24 +62,83 @@ jobs:
       - name: Merge upstream/main into feat/native-windows-touch
         id: merge
         run: |
-          git checkout -B feat/native-windows-touch origin/feat/native-windows-touch
-          BEFORE=$(git rev-parse HEAD)
-          if ! git merge --no-edit upstream/main; then
-            echo "Merge conflict detected; aborting cleanly."
-            git merge --abort
-            exit 1
+          echo "upstream_sha=${{ steps.check.outputs.upstream_sha }}" >> "$GITHUB_OUTPUT"
+          if [ "${{ steps.check.outputs.up_to_date }}" = "true" ]; then
+            echo "status=up_to_date" >> "$GITHUB_OUTPUT"
+            echo "conflicts=" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
-          AFTER=$(git rev-parse HEAD)
-          if [ "$BEFORE" != "$AFTER" ]; then
-            echo "changed=true" >> "$GITHUB_OUTPUT"
+          git checkout -B feat/native-windows-touch origin/feat/native-windows-touch
+          if git merge --no-edit upstream/main; then
             git push origin feat/native-windows-touch
+            echo "status=merged" >> "$GITHUB_OUTPUT"
+            echo "conflicts=" >> "$GITHUB_OUTPUT"
           else
-            echo "changed=false" >> "$GITHUB_OUTPUT"
+            CONFLICTS=$(git diff --name-only --diff-filter=U | tr '\n' ' ')
+            echo "status=conflict" >> "$GITHUB_OUTPUT"
+            echo "conflicts=$CONFLICTS" >> "$GITHUB_OUTPUT"
+            git merge --abort
           fi
 
   rebuild-after-sync:
     needs: sync-upstream
-    if: needs.sync-upstream.outputs.changed == 'true' || github.event_name == 'workflow_dispatch'
+    if: needs.sync-upstream.outputs.status == 'merged' || github.event_name == 'workflow_dispatch'
     uses: ./.github/workflows/fork-build.yml
     permissions:
       contents: write
+
+  ai-resolve-conflict:
+    needs: sync-upstream
+    if: needs.sync-upstream.outputs.status == 'conflict'
+    runs-on: ubuntu-latest
+    env:
+      HAS_GEMINI_KEY: ${{ secrets.GEMINI_API_KEY != '' }}
+    steps:
+      - name: Checkout fork branch
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: feat/native-windows-touch
+          token: ${{ secrets.SYNC_PAT || secrets.GITHUB_TOKEN }}
+
+      - name: Resolve conflicts with Gemini CLI (if GEMINI_API_KEY configured)
+        if: env.HAS_GEMINI_KEY == 'true'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git remote add upstream https://github.com/sidebandstudio/EternalMonitor.git || true
+          git fetch upstream main
+          git checkout -B sync/upstream-conflict feat/native-windows-touch
+          git merge upstream/main || true
+
+      - name: Run Gemini CLI conflict resolver
+        if: env.HAS_GEMINI_KEY == 'true'
+        uses: google-github-actions/run-gemini-cli@v0
+        with:
+          gemini-api-key: ${{ secrets.GEMINI_API_KEY }}
+          prompt: |
+            Upstream sidebandstudio/EternalMonitor has merge conflicts in: ${{ needs.sync-upstream.outputs.conflicts }}.
+            Read GEMINI.md and docs/FORK_INVARIANTS.md first.
+            Resolve all git conflict markers while preserving every fork invariant (portable-only Windows mode, fork updater endpoints, PT_TOUCH / reserved protocol IDs, floating pill gesture).
+            Run `cargo test -p eternal-wire --locked` and `cargo test -p eternal-updater --locked` to verify, then stage and commit the resolved merge.
+
+      - name: Open conflict-resolution PR
+        if: env.HAS_GEMINI_KEY == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.SYNC_PAT || secrets.GITHUB_TOKEN }}
+        run: |
+          git push -u origin sync/upstream-conflict --force
+          gh pr create --base feat/native-windows-touch --head sync/upstream-conflict \
+            --title "sync: merge upstream/main (${{ needs.sync-upstream.outputs.upstream_sha }})" \
+            --body "Automated AI conflict resolution against \`docs/FORK_INVARIANTS.md\`. Conflicting files: \`${{ needs.sync-upstream.outputs.conflicts }}\`." \
+            || echo "PR already exists or updated."
+
+      - name: Open tracking issue if GEMINI_API_KEY is not configured
+        if: env.HAS_GEMINI_KEY != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh label create upstream-sync-conflict --color B60205 --description "Upstream sync has merge conflicts" || true
+          TITLE="Upstream sync conflict: ${{ needs.sync-upstream.outputs.upstream_sha }}"
+          BODY="Upstream \`sidebandstudio/EternalMonitor\` has new commits that conflicted with \`feat/native-windows-touch\`.\n\n**Conflicting files:** \`${{ needs.sync-upstream.outputs.conflicts }}\`\n\nAdd a \`GEMINI_API_KEY\` repository secret to enable automatic AI conflict resolution via \`google-github-actions/run-gemini-cli@v0\`, or resolve locally."
+          gh issue create --title "$TITLE" --body "$(printf '%b' "$BODY")" --label upstream-sync-conflict || true

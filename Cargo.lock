@@ -1462,7 +1462,7 @@ checksum = "dea2df4cf52843e0452895c455a1a2cfbb842a1e7329671acf418fdc53ed4c59"
 
 [[package]]
 name = "eternal-host"
-version = "0.3.8"
+version = "0.3.9"
 dependencies = [
  "cc",
  "eframe",
@@ -1508,12 +1508,13 @@ name = "eternal-updater"
 version = "0.1.0"
 dependencies = [
  "libc",
+ "miniz_oxide",
  "windows 0.58.0",
 ]
 
 [[package]]
 name = "eternal-wire"
-version = "0.3.8"
+version = "0.3.9"
 dependencies = [
  "tracing",
 ]
