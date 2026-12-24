@@ -973,7 +973,7 @@ fn the_update_popup_says_what_update_now_does_from_here() {
     use super::update_banner::popup_hint;
     assert_eq!(
         popup_hint(true),
-        "Windows will ask for permission, then EternalMonitor restarts."
+        "EternalMonitor will close, update in place, and restart."
     );
     // A copy Setup would not replace only opens the website.
     assert_eq!(popup_hint(false), "Update now opens the download page.");

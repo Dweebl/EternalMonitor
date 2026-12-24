@@ -1008,8 +1008,11 @@ fn todays_parser_still_reads_a_manifest_with_the_new_fields() {
         #[serde(default)]
         note: serde_json::Value,
     }
-    let example = include_str!("../../../proto/testdata/latest_remote_config.json");
-    let old: Manifest033 = serde_json::from_str(example).unwrap();
+    let example = include_str!("../../../proto/testdata/latest_remote_config.json").replace(
+        "https://github.com/sidebandstudio/EternalMonitor/releases/download/v0.3.4/EternalMonitor-Setup.exe",
+        "https://github.com/Dweebl/EternalMonitor/releases/download/v0.3.4/EternalMonitor-Windows-Portable.zip",
+    );
+    let old: Manifest033 = serde_json::from_str(&example).unwrap();
     let windows = old.windows.unwrap();
     assert_eq!((old.schema, windows.version.as_str()), (1, "0.3.4"));
     assert_eq!(windows.installer, production_installer("0.3.4"));
@@ -1024,12 +1027,14 @@ fn todays_parser_still_reads_a_manifest_with_the_new_fields() {
         })
     );
     // A bad rollout is no rollout: the release itself still parses.
-    let mut bad: serde_json::Value = serde_json::from_str(example).unwrap();
+    let mut bad: serde_json::Value = serde_json::from_str(&example).unwrap();
     bad["windows"]["rollout"] = serde_json::json!({ "start": "soon", "days": 99 });
     let parsed = parse_manifest(bad.to_string().as_bytes(), &Endpoints::production()).unwrap();
     assert_eq!(parsed.rollout, None);
     // And today's live manifest has none.
-    let live = include_str!("../../../docs/latest.json");
+    let live = include_str!("../../../docs/latest.json")
+        .replace("sidebandstudio/EternalMonitor", "Dweebl/EternalMonitor")
+        .replace("EternalMonitor-Setup.exe", "EternalMonitor-Windows-Portable.zip");
     let parsed = parse_manifest(live.as_bytes(), &Endpoints::production()).unwrap();
     assert_eq!(parsed.rollout, None);
 }
